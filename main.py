@@ -6,30 +6,23 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from PySide6.QtWidgets import QApplication
-from PySide6.QtGui import QFont
+from PySide6.QtCore import QTimer
 
-try:
-    from qfluentwidgets import setTheme, Theme
-    HAS_FLUENT = True
-except ImportError:
-    HAS_FLUENT = False
+start_minimized = "--minimized" in sys.argv
 
 
 def main():
-    app = QApplication(sys.argv)
-    app.setApplicationName("Function Mouse")
-    app.setApplicationDisplayName("Function Mouse - 多功能鼠标连点器")
-    app.setOrganizationName("FunctionMouse")
-
-    font = QFont("Microsoft YaHei UI", 10)
-    app.setFont(font)
-
-    if HAS_FLUENT:
-        setTheme(Theme.DARK)
-
     from gui.main_window import MainWindow
+    from gui.theme import apply_theme
+
+    app = QApplication(sys.argv)
+    apply_theme(app)
+
     window = MainWindow()
-    window.show()
+    if start_minimized:
+        QTimer.singleShot(0, window.hide)
+    else:
+        window.show()
 
     sys.exit(app.exec())
 

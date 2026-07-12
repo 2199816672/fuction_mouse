@@ -1,57 +1,61 @@
 import json
 from pathlib import Path
 from dataclasses import dataclass, field, asdict
-from typing import List
+
+APP_VERSION = "1.0.0"
 
 CONFIG_PATH = Path(__file__).parent.parent / "config.json"
-
-
-@dataclass
-class ClickProfile:
-    name: str = "默认"
-    click_type: str = "left"
-    interval_ms: int = 100
-    total_clicks: int = 0
-    random_offset_ms: int = 0
-    click_position: str = "cursor"
+TEMPLATES_DIR = Path(__file__).parent.parent / "templates"
+RECORDS_DIR = Path(__file__).parent.parent / "records"
 
 
 @dataclass
 class AppConfig:
-    profiles: List[ClickProfile] = field(default_factory=lambda: [ClickProfile()])
-    active_profile: int = 0
-    hotkey_start: str = "F6"
-    hotkey_stop: str = "F8"
-    hotkey_pause: str = "F9"
+    # 连点器
+    click_interval_ms: int = 100
+    click_total: int = 0
+    click_random_ms: int = 0
+    click_button: str = "left"
+    # 识图
+    match_threshold: float = 0.8
+    match_interval_ms: int = 500
+    match_templates_dir: str = ""
+    # 回放
+    play_repeat: int = 1
+    play_speed: float = 1.0
+    # 键盘
+    key_interval_ms: int = 100
+    key_repeat: int = 1
+    # 快捷键（按功能）
+    hk_clicker: str = "F6"
+    hk_matcher: str = "F7"
+    hk_recorder: str = "F5"
+    hk_keyboard: str = "F10"
+    hk_stop: str = "F8"
+    # 通用
     minimize_to_tray: bool = True
-    auto_start: bool = False
-    theme: str = "dark"
-
-    @property
-    def current_profile(self) -> ClickProfile:
-        if 0 <= self.active_profile < len(self.profiles):
-            return self.profiles[self.active_profile]
-        return self.profiles[0] if self.profiles else ClickProfile()
+    # 设置页
+    close_to_tray: bool = True
+    auto_start_boot: bool = False
+    auto_check_update: bool = True
+    show_click_feedback: bool = True
+    log_max_lines: int = 500
 
 
 class Config:
     def __init__(self):
-        self._data: AppConfig = AppConfig()
+        self._data = AppConfig()
         self.load()
+        TEMPLATES_DIR.mkdir(exist_ok=True)
+        RECORDS_DIR.mkdir(exist_ok=True)
 
     def load(self):
         if CONFIG_PATH.exists():
             try:
                 with open(CONFIG_PATH, "r", encoding="utf-8") as f:
                     raw = json.load(f)
-                self._data = AppConfig(**{
-                    k: v for k, v in raw.items()
-                    if k in AppConfig.__dataclass_fields__
-                })
-                if "profiles" in raw:
-                    self._data.profiles = [
-                        ClickProfile(**p) for p in raw["profiles"]
-                    ]
+                fields = {f.name for f in AppConfig.__dataclass_fields__.values()}
+                self._data = AppConfig(**{k: v for k, v in raw.items() if k in fields})
             except Exception:
                 self._data = AppConfig()
 

@@ -1,845 +1,607 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+"""
+Function Mouse - 多功能自动化工具
+Fluent Design 风格 GUI
+"""
 import sys
-import ctypes
+import time
+import logging
+import threading
+from pathlib import Path
 
-try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)
-except Exception:
-    try:
-        ctypes.windll.user32.SetProcessDPIAware()
-    except Exception:
-        pass
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu
+from PySide6.QtGui import QIcon, QAction
+from qfluentwidgets import FluentWindow, FluentIcon, InfoBar, InfoBarPosition
 
-from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QComboBox, QSpinBox, QPushButton, QFrame, QStackedWidget,
-    QSlider, QCheckBox, QLineEdit, QSystemTrayIcon, QMenu, QMessageBox
-)
-from PySide6.QtCore import Qt, QTimer, Signal, QSize, QThread
-from PySide6.QtGui import QFont, QColor, QIcon, QPixmap, QPainter, QAction
-
-try:
-    from qfluentwidgets import (
-        setTheme, Theme,
-        PrimaryPushButton, PushButton,
-        TitleLabel, SubtitleLabel, BodyLabel, CaptionLabel,
-        CheckBox, LineEdit, ComboBox, SpinBox, Slider,
-        SmoothScrollArea, InfoBar, InfoBarPosition,
-        setCustomStyleSheet
-    )
-    HAS_FLUENT = True
-except ImportError:
-    HAS_FLUENT = False
+sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
 
 from core.clicker import MouseClicker, ClickState
-from core.config import Config
+from core.image_matcher import ImageMatcher, MatchState
+from core.recorder import Recorder, RecordState
+from core.keyboard_emulator import KeyboardEmulator, KeyboardState
+from core.config import Config, APP_VERSION, TEMPLATES_DIR, RECORDS_DIR
+
+from gui.clicker_page import ClickerPage
+from gui.matcher_page import MatcherPage
+from gui.recorder_page import RecorderPage
+from gui.keyboard_page import KeyboardPage
+from gui.settings_page import SettingsPage
+from gui.theme import apply_theme, Palette
 
 
-DARK_COLORS = {
-    "bg": "#1a1a2e",
-    "surface": "#16213e",
-    "card": "#1f2940",
-    "accent": "#4f8cff",
-    "accent_hover": "#6ba0ff",
-    "accent_pressed": "#3a6fd8",
-    "text": "#e8e8e8",
-    "text_sec": "#8892a4",
-    "border": "#2a3550",
-    "success": "#4ecdc4",
-    "warning": "#f7b731",
-    "danger": "#ff6b6b",
-    "log_bg": "#0f1422",
-}
-
-
-def make_icon(char, bg_color, size=32):
-    pixmap = QPixmap(size, size)
-    pixmap.fill(Qt.transparent)
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.Antialiasing)
-    painter.setBrush(QColor(bg_color))
-    painter.setPen(Qt.NoPen)
-    painter.drawRoundedRect(0, 0, size, size, 6, 6)
-    painter.setPen(QColor("#ffffff"))
-    font = QFont("Segoe UI", int(size * 0.45), QFont.Bold)
-    painter.setFont(font)
-    painter.drawText(pixmap.rect(), Qt.AlignCenter, char)
-    painter.end()
-    return QIcon(pixmap)
-
-
-class ClickCountThread(QThread):
-    count_changed = Signal(int)
-
-
-class LogWidget(QFrame):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("logWidget")
-        self.setStyleSheet("""
-            #logWidget {
-                background: %s;
-                border: 1px solid %s;
-                border-radius: 8px;
-            }
-        """ % (DARK_COLORS["log_bg"], DARK_COLORS["border"]))
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 8, 12, 8)
-
-        header = QHBoxLayout()
-        title = BodyLabel("运行日志")
-        title.setStyleSheet("color: %s; font-weight: bold;" % DARK_COLORS["text_sec"])
-        header.addWidget(title)
-        header.addStretch()
-
-        clear_btn = PushButton("清空") if HAS_FLUENT else QPushButton("清空")
-        clear_btn.setFixedWidth(60)
-        clear_btn.clicked.connect(self.clear)
-        header.addWidget(clear_btn)
-        layout.addLayout(header)
-
-        self._log_area = SmoothScrollArea() if HAS_FLUENT else QFrame()
-        self._log_content = QWidget()
-        self._log_layout = QVBoxLayout(self._log_content)
-        self._log_layout.setAlignment(Qt.AlignTop)
-        self._log_layout.setSpacing(2)
-
-        if HAS_FLUENT:
-            self._log_area.setWidget(self._log_content)
-            self._log_area.setWidgetResizable(True)
-            self._log_area.setStyleSheet("""
-                SmoothScrollArea {
-                    background: transparent;
-                    border: none;
-                }
-            """)
-        else:
-            self._log_area = QFrame()
-            log_scroll_layout = QVBoxLayout(self._log_area)
-            log_scroll_layout.setContentsMargins(0, 0, 0, 0)
-            log_scroll_layout.addWidget(self._log_content)
-
-        layout.addWidget(self._log_area)
-        self._messages = []
-
-    def append(self, text, level="info"):
-        color_map = {
-            "info": DARK_COLORS["success"],
-            "warning": DARK_COLORS["warning"],
-            "error": DARK_COLORS["danger"],
-            "debug": DARK_COLORS["text_sec"],
-        }
-        color = color_map.get(level, DARK_COLORS["text"])
-
-        label = CaptionLabel(text)
-        label.setWordWrap(True)
-        label.setStyleSheet("color: %s; background: transparent; padding: 2px 0;" % color)
-        self._log_layout.addWidget(label)
-        self._messages.append((text, level))
-
-        if len(self._messages) > 200:
-            old = self._log_layout.takeAt(0)
-            if old.widget():
-                old.widget().deleteLater()
-            self._messages.pop(0)
-
-        if HAS_FLUENT:
-            sb = self._log_area.verticalScrollBar()
-            if sb:
-                sb.setValue(sb.maximum())
-
-    def clear(self):
-        while self._log_layout.count():
-            item = self._log_layout.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-        self._messages.clear()
-
-
-class StatCard(QFrame):
-    def __init__(self, title, value="0", icon_char="●", color=None, parent=None):
-        super().__init__(parent)
-        self.color = color or DARK_COLORS["accent"]
-        self.setFixedHeight(90)
-        self.setStyleSheet("""
-            QFrame {
-                background: %s;
-                border: 1px solid %s;
-                border-radius: 10px;
-            }
-            QFrame:hover {
-                border: 1px solid %s;
-            }
-        """ % (DARK_COLORS["card"], DARK_COLORS["border"], self.color))
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(16, 12, 16, 12)
-
-        icon_label = QLabel(icon_char)
-        icon_label.setFixedSize(40, 40)
-        icon_label.setStyleSheet("""
-            QLabel {
-                background: %s;
-                color: white;
-                border-radius: 20px;
-                font-size: 16px;
-                font-weight: bold;
-            }
-        """ % self.color)
-        icon_label.setAlignment(Qt.AlignCenter)
-        layout.addWidget(icon_label)
-
-        text_layout = QVBoxLayout()
-        text_layout.setSpacing(2)
-
-        self._title_label = CaptionLabel(title)
-        self._title_label.setStyleSheet("color: %s; background: transparent;" % DARK_COLORS["text_sec"])
-        text_layout.addWidget(self._title_label)
-
-        self._value_label = QLabel(value)
-        self._value_label.setStyleSheet("""
-            QLabel {
-                color: %s;
-                font-size: 24px;
-                font-weight: bold;
-                background: transparent;
-            }
-        """ % DARK_COLORS["text"])
-        text_layout.addWidget(self._value_label)
-
-        layout.addLayout(text_layout)
-        layout.addStretch()
-
-    def set_value(self, value):
-        self._value_label.setText(str(value))
-
-
-class ConfigCard(QFrame):
-    def __init__(self, title, parent=None):
-        super().__init__(parent)
-        self.setStyleSheet("""
-            QFrame {
-                background: %s;
-                border: 1px solid %s;
-                border-radius: 10px;
-            }
-        """ % (DARK_COLORS["card"], DARK_COLORS["border"]))
-
-        self._layout = QVBoxLayout(self)
-        self._layout.setContentsMargins(20, 16, 20, 16)
-        self._layout.setSpacing(12)
-
-        label = SubtitleLabel(title)
-        label.setStyleSheet("color: %s; font-weight: bold;" % DARK_COLORS["accent"])
-        self._layout.addWidget(label)
-
-
-class MainWindow(QMainWindow):
+class LogHandler(logging.Handler):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Function Mouse - 多功能鼠标连点器")
-        self.setMinimumSize(900, 620)
-        self.resize(1000, 680)
-        self.setStyleSheet("background: %s;" % DARK_COLORS["bg"])
+        self._pages = []
 
+    def add_page(self, page):
+        self._pages.append(page)
+
+    def emit(self, record):
+        msg = self.format(record)
+        for page in self._pages:
+            if hasattr(page, "log_text"):
+                page.log_text.append(msg)
+
+
+class MainWindow(FluentWindow):
+    _ICON_PATH = str(Path(__file__).parent.parent / "assets" / "icons.png")
+
+    def __init__(self):
+        super().__init__()
         self.config = Config()
         self.clicker = MouseClicker()
-        self.clicker.set_callbacks(
-            on_count=self._on_click_count,
-            on_state=self._on_state_change
-        )
+        self.matcher = ImageMatcher()
+        self.recorder = Recorder()
+        self.keyboard = KeyboardEmulator()
 
-        self._setup_ui()
-        self._setup_tray()
-        self._setup_hotkeys()
-        self._update_state()
-
-        self._status_timer = QTimer(self)
-        self._status_timer.timeout.connect(self._update_runtime)
-        self._status_timer.start(1000)
+        self._log_handler = LogHandler()
+        self._log_handler.setFormatter(logging.Formatter("[%(asctime)s] %(message)s", datefmt="%H:%M:%S"))
         self._start_time = None
+        self._last_click_count = 0
+        self._last_toggle_time = 0.0
 
-    def _setup_ui(self):
-        central = QWidget()
-        central.setStyleSheet("background: transparent;")
-        self.setCentralWidget(central)
-        main_layout = QVBoxLayout(central)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setSpacing(0)
+        self.setWindowIcon(QIcon(self._ICON_PATH))
 
-        self._setup_header(main_layout)
-        self._setup_body(main_layout)
-        self._setup_footer(main_layout)
+        self._build_pages()
+        self._setup_logging()
+        self._setup_hotkeys()
+        self._setup_tray()
+        self._tick()
 
-    def _setup_header(self, parent_layout):
-        header = QFrame()
-        header.setFixedHeight(64)
-        header.setStyleSheet("""
-            QFrame {
-                background: %s;
-                border-bottom: 1px solid %s;
-            }
-        """ % (DARK_COLORS["surface"], DARK_COLORS["border"]))
+        self.setWindowTitle(f"Function Mouse v{APP_VERSION}")
+        self.resize(900, 560)
 
-        layout = QHBoxLayout(header)
-        layout.setContentsMargins(24, 0, 24, 0)
+    def _build_pages(self):
+        self.clicker_page = ClickerPage()
+        self.matcher_page = MatcherPage()
+        self.recorder_page = RecorderPage()
+        self.keyboard_page = KeyboardPage()
+        self.settings_page = SettingsPage()
 
-        title = TitleLabel("⚡ Function Mouse")
-        title.setStyleSheet("color: %s; font-weight: bold;" % DARK_COLORS["accent"])
-        layout.addWidget(title)
+        self.addSubInterface(self.clicker_page, FluentIcon.GAME, "连点器")
+        self.addSubInterface(self.matcher_page, FluentIcon.SEARCH, "识图点击")
+        self.addSubInterface(self.recorder_page, FluentIcon.CAMERA, "录制回放")
+        self.addSubInterface(self.keyboard_page, FluentIcon.FONT, "键盘模拟")
+        self.addSubInterface(self.settings_page, FluentIcon.SETTING, "设置")
 
-        layout.addStretch()
+        self._log_handler.add_page(self.clicker_page)
+        self._log_handler.add_page(self.matcher_page)
+        self._log_handler.add_page(self.recorder_page)
+        self._log_handler.add_page(self.keyboard_page)
+        self._log_handler.add_page(self.settings_page)
 
-        self._status_label = BodyLabel("● 已停止")
-        self._status_label.setStyleSheet("color: %s; font-weight: bold;" % DARK_COLORS["text_sec"])
-        layout.addWidget(self._status_label)
+        self.clicker_page.startClicked.connect(self._act_toggle)
+        self.clicker_page.stopClicked.connect(self._act_stop)
+        self.clicker_page.clearCount.connect(self._clear_click_count)
+        self.clicker_page.getCursorPos.connect(self._get_cursor_pos)
 
-        self._runtime_label = BodyLabel("00:00:00")
-        self._runtime_label.setStyleSheet("color: %s; font-family: Consolas;" % DARK_COLORS["text_sec"])
-        layout.addWidget(self._runtime_label)
+        self.matcher_page.startClicked.connect(self._act_toggle)
+        self.matcher_page.pauseClicked.connect(self._act_toggle)
+        self.matcher_page.stopClicked.connect(self._act_stop)
+        self.matcher_page.browseDir.connect(self._browse_tpl)
+        self.matcher_page.loadTemplates.connect(self._load_tpl)
 
-        parent_layout.addWidget(header)
+        self.recorder_page.startPlay.connect(self._act_toggle)
+        self.recorder_page.pausePlay.connect(self._act_toggle)
+        self.recorder_page.stopPlay.connect(self._act_stop)
+        self.recorder_page.startRecord.connect(self._rec_start)
+        self.recorder_page.stopRecord.connect(self._rec_stop)
+        self.recorder_page.saveRecord.connect(self._rec_save)
+        self.recorder_page.loadRecord.connect(self._rec_load)
+        self.recorder_page.clearRecord.connect(self._rec_clear)
 
-    def _setup_body(self, parent_layout):
-        body = QFrame()
-        body.setStyleSheet("background: transparent;")
-        body_layout = QHBoxLayout(body)
-        body_layout.setContentsMargins(20, 16, 20, 16)
-        body_layout.setSpacing(16)
+        self.keyboard_page.startClicked.connect(self._act_toggle)
+        self.keyboard_page.pauseClicked.connect(self._act_toggle)
+        self.keyboard_page.stopClicked.connect(self._act_stop)
+        self.keyboard_page.addKeys.connect(self._key_add)
+        self.keyboard_page.clearKeys.connect(self._key_clear)
 
-        left_panel = self._create_control_panel()
-        body_layout.addWidget(left_panel, stretch=1)
+        self.settings_page.saveClicked.connect(self._save_settings)
+        self.settings_page.resetClicked.connect(self._reset_settings)
+        self.settings_page.checkUpdate.connect(self._check_update)
+        self.settings_page.openAbout.connect(self._show_about)
+        self.settings_page.set_version(APP_VERSION)
+        self._load_settings()
 
-        right_panel = self._create_config_panel()
-        body_layout.addWidget(right_panel, stretch=1)
+    def _get_current_page(self):
+        idx = self.stackedWidget.currentIndex()
+        pages = [self.clicker_page, self.matcher_page, self.recorder_page, self.keyboard_page, self.settings_page]
+        if 0 <= idx < len(pages):
+            return pages[idx]
+        return self.clicker_page
 
-        parent_layout.addWidget(body, stretch=1)
+    def _current_func(self):
+        idx = self.stackedWidget.currentIndex()
+        funcs = ["clicker", "matcher", "recorder", "keyboard", "settings"]
+        return funcs[idx] if idx < len(funcs) else "clicker"
 
-    def _create_control_panel(self):
-        panel = QFrame()
-        panel.setStyleSheet("background: transparent;")
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
+    # ─── 操作逻辑 ────────────────────────────────────
+    def _act_toggle(self):
+        now = time.time()
+        if now - self._last_toggle_time < 0.6:
+            return
+        self._last_toggle_time = now
+        func = self._current_func()
 
-        stats_title = SubtitleLabel("运行统计")
-        stats_title.setStyleSheet("color: %s;" % DARK_COLORS["text"])
-        layout.addWidget(stats_title)
+        if func == "clicker":
+            state = self.clicker.state
+            if state == ClickState.RUNNING:
+                self.clicker.pause()
+                logging.info("连点器已暂停")
+                self._refresh_ui()
+                return
+            elif state == ClickState.PAUSED:
+                self.clicker.resume()
+                logging.info("连点器已继续")
+                self._refresh_ui()
+                return
 
-        stats_row = QHBoxLayout()
-        self._stat_clicks = StatCard("点击次数", "0", "🖱", DARK_COLORS["accent"])
-        self._stat_speed = StatCard("每秒点击", "0", "⚡", DARK_COLORS["success"])
-        stats_row.addWidget(self._stat_clicks)
-        stats_row.addWidget(self._stat_speed)
-        layout.addLayout(stats_row)
+            type_map = {0: "left", 1: "right", 2: "middle"}
+            ct = type_map.get(self.clicker_page.click_type.currentIndex(), "left")
+            mode_map = {0: "single", 1: "double", 2: "hold"}
+            cm = mode_map.get(self.clicker_page.click_mode.currentIndex(), "single")
+            total = 0 if self.clicker_page.unlimited_check.isChecked() else self.clicker_page.total_spin.value()
+            pos = "current" if self.clicker_page.pos_mode.currentIndex() == 0 else "fixed"
+            fixed = (self.clicker_page.pos_x_spin.value(), self.clicker_page.pos_y_spin.value())
+            self.clicker.configure(
+                self.clicker_page.interval_spin.value(),
+                total,
+                self.clicker_page.random_spin.value(),
+                ct,
+                click_mode=cm,
+                pos_mode=pos,
+                fixed_pos=fixed,
+            )
+            self.clicker.set_callbacks(
+                on_count=lambda c: QTimer.singleShot(0, lambda: self.clicker_page.set_clicks(c)),
+                on_state=lambda s: QTimer.singleShot(0, self._refresh_ui)
+            )
+            self.clicker.start()
+            logging.info(f"连点器启动 | {ct}键 | {cm} | {pos} | {self.clicker_page.interval_spin.value()}ms")
 
-        self._stat_time = StatCard("运行时长", "00:00:00", "⏱", DARK_COLORS["warning"])
-        layout.addWidget(self._stat_time)
+        elif func == "matcher":
+            state = self.matcher.state
+            if state == MatchState.RUNNING:
+                self.matcher.pause()
+                self._refresh_ui()
+                return
+            elif state == MatchState.PAUSED:
+                self.matcher.resume()
+                self._refresh_ui()
+                return
 
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(10)
+            self.matcher.configure(
+                threshold=self.matcher_page.threshold_slider.value() / 100,
+                interval_ms=self.matcher_page.interval_spin.value()
+            )
+            self.matcher.set_callbacks(
+                on_match=lambda t,p: QTimer.singleShot(0, lambda: self.matcher_page.set_matches(self.matcher.match_count)),
+                on_state=lambda s: QTimer.singleShot(0, self._refresh_ui),
+                on_log=lambda m: logging.info(m)
+            )
+            self.matcher.start()
 
-        self._btn_start = PrimaryPushButton("▶ 开始") if HAS_FLUENT else QPushButton("▶ 开始")
-        self._btn_start.setMinimumHeight(48)
-        self._btn_start.setStyleSheet("""
-            QPushButton, PrimaryPushButton {
-                background: %s;
-                color: white;
-                border: none;
-                border-radius: 8px;
-                font-size: 14px;
-                font-weight: bold;
-            }
-            QPushButton:hover, PrimaryPushButton:hover {
-                background: %s;
-            }
-            QPushButton:pressed, PrimaryPushButton:pressed {
-                background: %s;
-            }
-            QPushButton:disabled, PrimaryPushButton:disabled {
-                background: %s;
-                color: %s;
-            }
-        """ % (DARK_COLORS["accent"], DARK_COLORS["accent_hover"],
-               DARK_COLORS["accent_pressed"], DARK_COLORS["card"], DARK_COLORS["text_sec"]))
-        self._btn_start.clicked.connect(self._on_start)
-        btn_row.addWidget(self._btn_start)
+        elif func == "recorder":
+            state = self.recorder.state
+            if state in (RecordState.PLAYING, RecordState.PAUSED):
+                if state == RecordState.PLAYING:
+                    self.recorder.pause()
+                else:
+                    self.recorder.pause()
+                self._refresh_ui()
+                return
 
-        self._btn_pause = PushButton("⏸ 暂停") if HAS_FLUENT else QPushButton("⏸ 暂停")
-        self._btn_pause.setMinimumHeight(48)
-        self._btn_pause.setEnabled(False)
-        self._btn_pause.setStyleSheet("""
-            QPushButton {
-                background: %s;
-                color: %s;
-                border: 1px solid %s;
-                border-radius: 8px;
-                font-size: 14px;
-            }
-            QPushButton:hover { background: %s; }
-            QPushButton:disabled { background: %s; color: %s; }
-        """ % (DARK_COLORS["card"], DARK_COLORS["text"], DARK_COLORS["border"],
-               DARK_COLORS["surface"], DARK_COLORS["card"], DARK_COLORS["text_sec"]))
-        self._btn_pause.clicked.connect(self._on_pause)
-        btn_row.addWidget(self._btn_pause)
+            if self.recorder.event_count == 0:
+                logging.warning("请先录制操作")
+                return
+            spd = self.recorder_page.speed_spin.value() / 10
+            self.recorder.start_play(self.recorder_page.repeat_spin.value(), spd)
 
-        self._btn_stop = PushButton("⏹ 停止") if HAS_FLUENT else QPushButton("⏹ 停止")
-        self._btn_stop.setMinimumHeight(48)
-        self._btn_stop.setEnabled(False)
-        self._btn_stop.setStyleSheet("""
-            QPushButton {
-                background: %s;
-                color: %s;
-                border: 1px solid %s;
-                border-radius: 8px;
-                font-size: 14px;
-                font-weight: bold;
-            }
-            QPushButton:hover { background: %s; }
-            QPushButton:disabled { background: %s; color: %s; }
-        """ % (DARK_COLORS["danger"], "white", DARK_COLORS["danger"],
-               "#ff5252", DARK_COLORS["card"], DARK_COLORS["text_sec"]))
-        self._btn_stop.clicked.connect(self._on_stop)
-        btn_row.addWidget(self._btn_stop)
+        elif func == "keyboard":
+            state = self.keyboard.state
+            if state == KeyboardState.RUNNING:
+                self.keyboard.pause()
+                self._refresh_ui()
+                return
+            elif state == KeyboardState.PAUSED:
+                self.keyboard.resume()
+                self._refresh_ui()
+                return
 
-        layout.addLayout(btn_row)
+            self.keyboard.configure(
+                repeat=self.keyboard_page.repeat_spin.value(),
+                interval_ms=self.keyboard_page.interval_spin.value()
+            )
+            self.keyboard.set_callbacks(
+                on_state=lambda s: QTimer.singleShot(0, self._refresh_ui),
+                on_log=lambda m: logging.info(m)
+            )
+            self.keyboard.start()
 
-        log_card = QFrame()
-        log_card.setStyleSheet("""
-            QFrame {
-                background: %s;
-                border: 1px solid %s;
-                border-radius: 10px;
-            }
-        """ % (DARK_COLORS["card"], DARK_COLORS["border"]))
-        log_layout = QVBoxLayout(log_card)
-        log_layout.setContentsMargins(12, 8, 12, 8)
+        self._refresh_ui()
 
-        log_title = CaptionLabel("运行日志")
-        log_title.setStyleSheet("color: %s; font-weight: bold;" % DARK_COLORS["text_sec"])
-        log_layout.addWidget(log_title)
+    def _act_stop(self):
+        for mod in [self.clicker, self.matcher, self.recorder, self.keyboard]:
+            mod.stop()
+        self._refresh_ui()
 
-        self._log = LogWidget()
-        log_layout.addWidget(self._log)
+    def _clear_click_count(self):
+        self.clicker._click_count = 0
+        self.clicker_page.set_clicks(0)
+        logging.info("计数已清空")
 
-        layout.addWidget(log_card, stretch=1)
+    # ─── 录制 ────────────────────────────────────────
+    def _rec_start(self):
+        self.recorder.set_callbacks(
+            on_state=lambda s: QTimer.singleShot(0, self._refresh_ui),
+            on_event=lambda c: QTimer.singleShot(0, self._refresh_ui),
+            on_log=lambda m: logging.info(m)
+        )
+        self.recorder.start_record()
+        self._refresh_ui()
 
-        return panel
+    def _rec_stop(self):
+        self.recorder.stop_record()
+        self._refresh_ui()
 
-    def _create_config_panel(self):
-        panel = QFrame()
-        panel.setStyleSheet("background: transparent;")
-        layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
+    def _rec_save(self):
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getSaveFileName(self, "保存录制", str(RECORDS_DIR), "JSON (*.json)")
+        if path:
+            self.recorder.save(path)
 
-        profile = self.config.data.current_profile
+    def _rec_load(self):
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(self, "加载录制", str(RECORDS_DIR), "JSON (*.json)")
+        if path:
+            self.recorder.load(path)
+            self._refresh_ui()
+
+    def _rec_clear(self):
+        self.recorder.clear()
+        self._refresh_ui()
+
+    # ─── 鼠标坐标 ────────────────────────────────────
+    def _get_cursor_pos(self):
+        from core.clicker import MouseClicker
+        x, y = MouseClicker.get_cursor_pos()
+        self.clicker_page.set_cursor_pos(x, y)
+        logging.info(f"获取光标坐标: ({x}, {y})")
+
+    # ─── 模板 ────────────────────────────────────────
+    def _browse_tpl(self):
+        from PySide6.QtWidgets import QFileDialog
+        d = QFileDialog.getExistingDirectory(self, "选择模板目录", str(TEMPLATES_DIR))
+        if d:
+            self.matcher_page.dir_edit.setText(d)
+
+    def _load_tpl(self):
+        d = self.matcher_page.dir_edit.text()
+        if d:
+            self.matcher.load_templates(d)
+            n = len(self.matcher._templates)
+            self.matcher_page.set_templates(n)
+            logging.info(f"加载模板: {n} 个")
+
+    # ─── 键盘 ────────────────────────────────────────
+    def _key_add(self, text):
+        for k in text.split():
+            self.keyboard.add_key(k)
+        seq = " → ".join(s["key"] for s in self.keyboard._sequence)
+        self.keyboard_page.set_sequence(seq)
+        self.keyboard_page.key_input.clear()
+
+    def _key_clear(self):
+        self.keyboard.clear_sequence()
+        self.keyboard_page.set_sequence("")
+
+    # ─── 设置 ────────────────────────────────────────
+    def _load_settings(self):
+        from core.config import asdict
+        from gui.settings_page import get_autostart
+        cfg_dict = asdict(self.config.data)
+        cfg_dict["auto_start_boot"] = get_autostart()
+        self.settings_page.load_config(cfg_dict)
+
+    def _save_settings(self):
+        from gui.settings_page import set_autostart
+        new_cfg = self.settings_page.get_config()
+        autostart = new_cfg.pop("auto_start_boot", False)
+        set_autostart(autostart)
+        self.config.update(**new_cfg)
+        self.config.data.auto_start_boot = autostart
+        self._apply_settings()
+        from qfluentwidgets import InfoBar
+        InfoBar.success(title="保存成功", content="设置已保存", parent=self)
+        logging.info("设置已保存")
+
+    def _reset_settings(self):
+        from core.config import AppConfig
+        from core.config import asdict
+        from gui.settings_page import set_autostart
+        default = AppConfig()
+        set_autostart(False)
+        cfg_dict = asdict(default)
+        cfg_dict["auto_start_boot"] = False
+        self.settings_page.load_config(cfg_dict)
+        self.config.update(**asdict(default))
+        self.config.data.auto_start_boot = False
+        self._apply_settings()
+        from qfluentwidgets import InfoBar
+        InfoBar.info(title="已恢复默认", content="所有设置已恢复为默认值", parent=self)
+        logging.info("设置已恢复默认")
+
+    def _apply_settings(self):
         cfg = self.config.data
+        if hasattr(self, "_tray") and self._tray is not None:
+            self._tray.setVisible(cfg.close_to_tray)
+        if self._hotkey_registered:
+            try:
+                import keyboard as kb
+                kb.unhook_all()
+            except Exception:
+                pass
+            for listener in self._mouse_listeners:
+                try:
+                    listener.stop()
+                except Exception:
+                    pass
+            self._mouse_listeners.clear()
+            self._setup_hotkeys()
 
-        card1 = ConfigCard("点击设置")
-        c1_layout = card1._layout
+    def _check_update(self):
+        from qfluentwidgets import InfoBar
+        import urllib.request
+        import json
 
-        row1 = QHBoxLayout()
-        row1.addWidget(CaptionLabel("点击类型"))
-        row1.addStretch()
-        self._click_type_combo = QComboBox()
-        self._click_type_combo.addItems(["左键", "右键", "中键"])
-        self._click_type_combo.setCurrentIndex({"left": 0, "right": 1, "middle": 2}.get(profile.click_type, 0))
-        self._click_type_combo.setFixedWidth(120)
-        self._click_type_combo.setStyleSheet(self._combo_style())
-        self._click_type_combo.currentIndexChanged.connect(self._save_config)
-        row1.addWidget(self._click_type_combo)
-        c1_layout.addLayout(row1)
+        def _do_check():
+            try:
+                url = "https://api.github.com/repos/2199816672/fuction_mouse/releases/latest"
+                req = urllib.request.Request(url, headers={"User-Agent": "FunctionMouse"})
+                resp = urllib.request.urlopen(req, timeout=10)
+                data = json.loads(resp.read().decode())
+                remote_ver = data.get("tag_name", "").lstrip("v")
+                if remote_ver and remote_ver != APP_VERSION:
+                    msg = f"发现新版本 v{remote_ver}"
+                    QTimer.singleShot(0, lambda: InfoBar.warning(
+                        title="有新版本", content=msg, parent=self))
+                else:
+                    QTimer.singleShot(0, lambda: InfoBar.success(
+                        title="检查更新", content=f"当前版本 v{APP_VERSION}，已是最新。",
+                        parent=self))
+            except Exception:
+                QTimer.singleShot(0, lambda: InfoBar.info(
+                    title="检查更新", content=f"当前版本 v{APP_VERSION}，无法连接服务器。",
+                    parent=self))
 
-        row2 = QHBoxLayout()
-        row2.addWidget(CaptionLabel("点击间隔"))
-        row2.addStretch()
-        self._interval_spin = QSpinBox()
-        self._interval_spin.setRange(1, 10000)
-        self._interval_spin.setValue(profile.interval_ms)
-        self._interval_spin.setSuffix(" ms")
-        self._interval_spin.setFixedWidth(120)
-        self._interval_spin.setStyleSheet(self._spin_style())
-        self._interval_spin.valueChanged.connect(self._save_config)
-        row2.addWidget(self._interval_spin)
-        c1_layout.addLayout(row2)
+        threading.Thread(target=_do_check, daemon=True).start()
 
-        row3 = QHBoxLayout()
-        row3.addWidget(CaptionLabel("随机偏移"))
-        row3.addStretch()
-        self._random_spin = QSpinBox()
-        self._random_spin.setRange(0, 5000)
-        self._random_spin.setValue(profile.random_offset_ms)
-        self._random_spin.setSuffix(" ms")
-        self._random_spin.setFixedWidth(120)
-        self._random_spin.setStyleSheet(self._spin_style())
-        self._random_spin.valueChanged.connect(self._save_config)
-        row3.addWidget(self._random_spin)
-        c1_layout.addLayout(row3)
+    def _show_about(self):
+        from qfluentwidgets import MessageBox
+        box = MessageBox(
+            "关于 Function Mouse",
+            f"Function Mouse v{APP_VERSION}\n\n"
+            "多功能鼠标自动化工具\n"
+            "支持连点器、识图点击、录制回放、键盘模拟\n\n"
+            "技术栈：Python + PySide6 + qfluentwidgets\n"
+            "GitHub：2199816672/fuction_mouse",
+            self,
+        )
+        box.yesButton.setText("确定")
+        box.cancelButton.hide()
+        box.exec()
 
-        layout.addWidget(card1)
+    # ─── UI 刷新 ─────────────────────────────────────
+    def _refresh_ui(self):
+        clicker_running = self.clicker.state == ClickState.RUNNING
+        clicker_paused = self.clicker.state == ClickState.PAUSED
+        is_running = any(
+            m.state in s for m, s in [
+                (self.clicker, (ClickState.RUNNING,)),
+                (self.matcher, (MatchState.RUNNING,)),
+                (self.recorder, (RecordState.PLAYING,)),
+                (self.keyboard, (KeyboardState.RUNNING,)),
+            ]
+        )
+        is_paused = any(
+            m.state in s for m, s in [
+                (self.clicker, (ClickState.PAUSED,)),
+                (self.matcher, (MatchState.PAUSED,)),
+                (self.recorder, (RecordState.PAUSED,)),
+                (self.keyboard, (KeyboardState.PAUSED,)),
+            ]
+        )
+        is_recording = self.recorder.state == RecordState.RECORDING
 
-        card2 = ConfigCard("点击次数")
-        c2_layout = card2._layout
+        for page in [self.clicker_page, self.matcher_page, self.recorder_page, self.keyboard_page]:
+            if is_recording:
+                page.set_status("录制中...", Palette.RUNNING)
+            elif is_running:
+                page.set_status("运行中", Palette.RUNNING)
+            elif is_paused:
+                page.set_status("已暂停", Palette.PAUSED)
+            else:
+                page.set_status("就绪", Palette.STOPPED)
 
-        row4 = QHBoxLayout()
-        self._unlimited_check = QCheckBox("无限点击")
-        self._unlimited_check.setChecked(profile.total_clicks == 0)
-        self._unlimited_check.setStyleSheet(self._check_style())
-        self._unlimited_check.toggled.connect(self._on_unlimited_toggled)
-        row4.addWidget(self._unlimited_check)
-        row4.addStretch()
-        c2_layout.addLayout(row4)
+        if clicker_running:
+            self.clicker_page.start_btn.setText("  ⏸  暂停")
+            self.clicker_page.start_btn.setProperty("kind", "warning")
+            self.clicker_page.stop_btn.setEnabled(True)
+        elif clicker_paused:
+            self.clicker_page.start_btn.setText("  ▶  继续")
+            self.clicker_page.start_btn.setProperty("kind", "accent")
+            self.clicker_page.stop_btn.setEnabled(True)
+        else:
+            self.clicker_page.start_btn.setText("  ▶  开始")
+            self.clicker_page.start_btn.setProperty("kind", "success")
+            self.clicker_page.stop_btn.setEnabled(False)
+        self.clicker_page.start_btn.style().unpolish(self.clicker_page.start_btn)
+        self.clicker_page.start_btn.style().polish(self.clicker_page.start_btn)
 
-        row5 = QHBoxLayout()
-        row5.addWidget(CaptionLabel("指定次数"))
-        row5.addStretch()
-        self._total_spin = QSpinBox()
-        self._total_spin.setRange(1, 9999999)
-        self._total_spin.setValue(profile.total_clicks if profile.total_clicks > 0 else 100)
-        self._total_spin.setFixedWidth(120)
-        self._total_spin.setEnabled(profile.total_clicks > 0)
-        self._total_spin.setStyleSheet(self._spin_style())
-        self._total_spin.valueChanged.connect(self._save_config)
-        row5.addWidget(self._total_spin)
-        c2_layout.addLayout(row5)
+        self.matcher_page.set_running(is_running or is_paused)
+        self.keyboard_page.set_running(is_running or is_paused)
 
-        layout.addWidget(card2)
+        self.clicker_page.set_clicks(self.clicker.click_count)
+        self.matcher_page.set_matches(self.matcher.match_count)
+        self.keyboard_page.set_keys(self.keyboard.key_count)
+        self.recorder_page.set_events(self.recorder.event_count)
 
-        card3 = ConfigCard("快捷键")
-        c3_layout = card3._layout
+        self.recorder_page.set_recording(is_recording)
+        self.recorder_page.set_playing(is_running and self._current_func() == "recorder")
 
-        hotkeys = [
-            ("开始/继续", "hotkey_start", cfg.hotkey_start),
-            ("暂停", "hotkey_pause", cfg.hotkey_pause),
-            ("停止", "hotkey_stop", cfg.hotkey_stop),
-        ]
-        self._hotkey_edits = {}
-        for label, attr, value in hotkeys:
-            row = QHBoxLayout()
-            row.addWidget(CaptionLabel(label))
-            row.addStretch()
-            edit = QLineEdit(value)
-            edit.setFixedWidth(120)
-            edit.setStyleSheet(self._edit_style())
-            edit.textChanged.connect(lambda t, a=attr: self._on_hotkey_change(a, t))
-            self._hotkey_edits[attr] = edit
-            row.addWidget(edit)
-            c3_layout.addLayout(row)
+        if is_recording:
+            self.recorder_page.set_rec_status(f"● 录制中... {self.recorder.event_count} 个事件", Palette.RUNNING)
+        else:
+            n = self.recorder.event_count
+            self.recorder_page.set_rec_status(f"● {n} 个事件已录制" if n else "● 未录制",
+                                               Palette.RUNNING if n else Palette.STOPPED)
 
-        layout.addWidget(card3)
+    # ─── 定时器 ──────────────────────────────────────
+    def _tick(self):
+        any_on = any(
+            m.state in s for m, s in [
+                (self.clicker, (ClickState.RUNNING,)),
+                (self.matcher, (MatchState.RUNNING,)),
+                (self.recorder, (RecordState.PLAYING, RecordState.RECORDING)),
+                (self.keyboard, (KeyboardState.RUNNING,)),
+            ]
+        )
+        if any_on:
+            if self._start_time is None:
+                self._start_time = time.time()
+                self._last_click_count = self.clicker.click_count
+            e = int(time.time() - self._start_time)
+            t = f"{e//3600:02d}:{(e%3600)//60:02d}:{e%60:02d}"
+            self.clicker_page.set_time(t)
+            cps = self.clicker.click_count - self._last_click_count
+            self.clicker_page.set_cps(float(cps))
+            self._last_click_count = self.clicker.click_count
+        else:
+            self._start_time = None
+            self._last_click_count = 0
+        QTimer.singleShot(1000, self._tick)
 
-        card4 = ConfigCard("其他设置")
-        c4_layout = card4._layout
-
-        self._tray_check = QCheckBox("最小化到托盘")
-        self._tray_check.setChecked(cfg.minimize_to_tray)
-        self._tray_check.setStyleSheet(self._check_style())
-        self._tray_check.toggled.connect(lambda v: self.config.update(minimize_to_tray=v))
-        c4_layout.addWidget(self._tray_check)
-
-        layout.addWidget(card4)
-        layout.addStretch()
-
-        return panel
-
-    def _setup_footer(self, parent_layout):
-        footer = QFrame()
-        footer.setFixedHeight(36)
-        footer.setStyleSheet("""
-            QFrame {
-                background: %s;
-                border-top: 1px solid %s;
+    # ─── 快捷键 ──────────────────────────────────────
+    def _setup_hotkeys(self):
+        self._hotkey_registered = False
+        self._mouse_listeners = []
+        try:
+            import keyboard as kb
+            cfg = self.config.data
+            key_map = {
+                "hk_clicker": 0,
+                "hk_matcher": 1,
+                "hk_recorder": 2,
+                "hk_keyboard": 3,
             }
-        """ % (DARK_COLORS["surface"], DARK_COLORS["border"]))
+            for cfg_key, page_idx in key_map.items():
+                val = getattr(cfg, cfg_key, "F6")
+                if val == "鼠标中键":
+                    self._start_mouse_hotkey(page_idx)
+                else:
+                    kb.add_hotkey(val.lower(), lambda idx=page_idx: self._hotkey_toggle_by_idx(idx), suppress=True)
 
-        layout = QHBoxLayout(footer)
-        layout.setContentsMargins(24, 0, 24, 0)
+            stop_val = cfg.hk_stop
+            if stop_val == "鼠标中键":
+                self._start_mouse_hotkey(-1)
+            else:
+                kb.add_hotkey(stop_val.lower(), self._act_stop, suppress=True)
 
-        tips = BodyLabel("快捷键: F6 开始 | F9 暂停 | F8 停止")
-        tips.setStyleSheet("color: %s; font-size: 11px;" % DARK_COLORS["text_sec"])
-        layout.addWidget(tips)
+            self._hotkey_registered = True
+            logging.info(f"快捷键: 连点器={cfg.hk_clicker} 识图={cfg.hk_matcher} "
+                        f"录制={cfg.hk_recorder} 键盘={cfg.hk_keyboard} 停止={cfg.hk_stop}")
+        except Exception:
+            logging.info("键盘快捷键不可用，使用窗口焦点内按键")
 
-        layout.addStretch()
+    def _start_mouse_hotkey(self, page_idx):
+        from pynput import mouse as pynput_mouse
+        def on_click(x, y, button, pressed):
+            if pressed and button == pynput_mouse.Button.middle:
+                if page_idx == -1:
+                    QTimer.singleShot(0, self._act_stop)
+                else:
+                    QTimer.singleShot(0, lambda idx=page_idx: self._hotkey_toggle_by_idx(idx))
+        listener = pynput_mouse.Listener(on_click=on_click)
+        listener.daemon = True
+        listener.start()
+        self._mouse_listeners.append(listener)
 
-        version = CaptionLabel("v1.0.0")
-        version.setStyleSheet("color: %s;" % DARK_COLORS["text_sec"])
-        layout.addWidget(version)
+    def _hotkey_toggle_by_idx(self, page_idx):
+        self.stackedWidget.setCurrentIndex(page_idx)
+        self._act_toggle()
 
-        parent_layout.addWidget(footer)
-
+    # ─── 托盘 ────────────────────────────────────────
     def _setup_tray(self):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
 
-        self._tray = QSystemTrayIcon(self)
-        pixmap = QPixmap(32, 32)
-        pixmap.fill(QColor(DARK_COLORS["accent"]))
-        painter = QPainter(pixmap)
-        painter.setPen(QColor("white"))
-        font = QFont("Arial", 14, QFont.Bold)
-        painter.setFont(font)
-        painter.drawText(pixmap.rect(), Qt.AlignCenter, "⚡")
-        painter.end()
-        self._tray.setIcon(QIcon(pixmap))
-        self._tray.setToolTip("Function Mouse - 多功能鼠标连点器")
-
+        self._tray = QSystemTrayIcon(QIcon(self._ICON_PATH), self)
+        self._tray.setToolTip(f"Function Mouse v{APP_VERSION}")
         menu = QMenu()
-        menu.setStyleSheet("""
-            QMenu {
-                background: %s;
-                color: %s;
-                border: 1px solid %s;
-            }
-            QMenu::item:selected {
-                background: %s;
-            }
-        """ % (DARK_COLORS["surface"], DARK_COLORS["text"],
-               DARK_COLORS["border"], DARK_COLORS["accent"]))
-
-        show_action = QAction("显示窗口", self)
+        menu.setStyleSheet(f"background: {Palette.SURFACE}; color: {Palette.TEXT}; border: 1px solid {Palette.BORDER};")
+        show_action = QAction("显示", self)
         show_action.triggered.connect(self._show_window)
         menu.addAction(show_action)
-
-        menu.addSeparator()
-
         quit_action = QAction("退出", self)
-        quit_action.triggered.connect(self._quit_app)
+        quit_action.triggered.connect(self._quit)
         menu.addAction(quit_action)
-
         self._tray.setContextMenu(menu)
-        self._tray.activated.connect(self._tray_activated)
+        self._tray.activated.connect(lambda reason: self._show_window() if reason == QSystemTrayIcon.DoubleClick else None)
         self._tray.show()
-
-    def _setup_hotkeys(self):
-        try:
-            import keyboard
-            keyboard.add_hotkey("f6", self._on_start, suppress=True)
-            keyboard.add_hotkey("f8", self._on_stop, suppress=True)
-            keyboard.add_hotkey("f9", self._on_pause, suppress=True)
-            self._log.append("全局快捷键已注册: F6=开始 F9=暂停 F8=停止", "info")
-        except Exception as e:
-            self._log.append(f"全局快捷键注册失败: {e}", "warning")
-            self._log.append("可使用窗口内快捷键: F6/F8/F9", "info")
-
-    def keyPressEvent(self, event):
-        key = event.key()
-        if key == Qt.Key_F6:
-            self._on_start()
-        elif key == Qt.Key_F8:
-            self._on_stop()
-        elif key == Qt.Key_F9:
-            self._on_pause()
-        else:
-            super().keyPressEvent(event)
-
-    def _on_start(self):
-        if self.clicker.state == ClickState.IDLE:
-            cfg = self.config.data.current_profile
-            type_map = {0: "left", 1: "right", 2: "middle"}
-            click_type = type_map.get(self._click_type_combo.currentIndex(), "left")
-            total = 0 if self._unlimited_check.isChecked() else self._total_spin.value()
-            self.clicker.configure(
-                interval_ms=self._interval_spin.value(),
-                total_clicks=total,
-                random_offset_ms=self._random_spin.value(),
-                click_type=click_type
-            )
-            self._log.append(f"开始点击 | 间隔: {cfg.interval_ms}ms | 类型: {click_type}", "info")
-            self.clicker.start()
-            self._start_time = __import__("time").time()
-        elif self.clicker.state == ClickState.PAUSED:
-            self.clicker.resume()
-            self._log.append("继续运行", "info")
-
-    def _on_pause(self):
-        if self.clicker.state == ClickState.RUNNING:
-            self.clicker.pause()
-            self._log.append("已暂停", "warning")
-        elif self.clicker.state == ClickState.PAUSED:
-            self.clicker.resume()
-            self._log.append("继续运行", "info")
-
-    def _on_stop(self):
-        if self.clicker.state != ClickState.IDLE:
-            count = self.clicker.click_count
-            self.clicker.stop()
-            self._log.append(f"已停止 | 共点击 {count} 次", "error")
-            self._start_time = None
-
-    def _on_click_count(self, count):
-        self._stat_clicks.set_value(f"{count:,}")
-
-    def _on_state_change(self, state):
-        QTimer.singleShot(0, self._update_state)
-
-    def _update_state(self):
-        state = self.clicker.state
-        is_running = state == ClickState.RUNNING
-        is_paused = state == ClickState.PAUSED
-        is_idle = state == ClickState.IDLE
-
-        self._btn_start.setEnabled(is_idle or is_paused)
-        self._btn_pause.setEnabled(is_running or is_paused)
-        self._btn_stop.setEnabled(not is_idle)
-
-        if is_running:
-            self._status_label.setText("● 运行中")
-            self._status_label.setStyleSheet("color: %s; font-weight: bold;" % DARK_COLORS["success"])
-            self._btn_pause.setText("⏸ 暂停")
-        elif is_paused:
-            self._status_label.setText("● 已暂停")
-            self._status_label.setStyleSheet("color: %s; font-weight: bold;" % DARK_COLORS["warning"])
-            self._btn_pause.setText("▶ 继续")
-        else:
-            self._status_label.setText("● 已停止")
-            self._status_label.setStyleSheet("color: %s; font-weight: bold;" % DARK_COLORS["text_sec"])
-            self._btn_pause.setText("⏸ 暂停")
-
-    def _update_runtime(self):
-        if self._start_time:
-            import time
-            elapsed = int(time.time() - self._start_time)
-            h = elapsed // 3600
-            m = (elapsed % 3600) // 60
-            s = elapsed % 60
-            time_str = f"{h:02d}:{m:02d}:{s:02d}"
-            self._runtime_label.setText(time_str)
-            self._stat_time.set_value(time_str)
-
-            if elapsed > 0:
-                speed = self.clicker.click_count / elapsed
-                self._stat_speed.set_value(f"{speed:.1f}")
-
-    def _on_unlimited_toggled(self, checked):
-        self._total_spin.setEnabled(not checked)
-
-    def _on_hotkey_change(self, attr, value):
-        self.config.update(**{attr: value})
-
-    def _save_config(self):
-        type_map = {0: "left", 1: "right", 2: "middle"}
-        click_type = type_map.get(self._click_type_combo.currentIndex(), "left")
-        total = 0 if self._unlimited_check.isChecked() else self._total_spin.value()
-
-        profiles = self.config.data.profiles
-        if profiles:
-            p = profiles[self.config.data.active_profile]
-            p.click_type = click_type
-            p.interval_ms = self._interval_spin.value()
-            p.random_offset_ms = self._random_spin.value()
-            p.total_clicks = total
-        self.config.save()
-
-    def _combo_style(self):
-        return """
-            QComboBox {
-                background: %s;
-                color: %s;
-                border: 1px solid %s;
-                border-radius: 6px;
-                padding: 6px 12px;
-            }
-            QComboBox:hover { border: 1px solid %s; }
-            QComboBox::drop-down {
-                border: none;
-                width: 24px;
-            }
-            QComboBox QAbstractItemView {
-                background: %s;
-                color: %s;
-                selection-background-color: %s;
-            }
-        """ % (DARK_COLORS["card"], DARK_COLORS["text"], DARK_COLORS["border"],
-               DARK_COLORS["accent"], DARK_COLORS["surface"], DARK_COLORS["text"],
-               DARK_COLORS["accent"])
-
-    def _spin_style(self):
-        return """
-            QSpinBox {
-                background: %s;
-                color: %s;
-                border: 1px solid %s;
-                border-radius: 6px;
-                padding: 6px 12px;
-            }
-            QSpinBox:hover { border: 1px solid %s; }
-            QSpinBox:focus { border: 1px solid %s; }
-            QSpinBox::up-button, QSpinBox::down-button {
-                width: 20px;
-                border: none;
-                background: %s;
-            }
-            QSpinBox::up-button:hover, QSpinBox::down-button:hover {
-                background: %s;
-            }
-        """ % (DARK_COLORS["card"], DARK_COLORS["text"], DARK_COLORS["border"],
-               DARK_COLORS["accent"], DARK_COLORS["accent"],
-               DARK_COLORS["surface"], DARK_COLORS["accent"])
-
-    def _edit_style(self):
-        return """
-            QLineEdit {
-                background: %s;
-                color: %s;
-                border: 1px solid %s;
-                border-radius: 6px;
-                padding: 6px 12px;
-            }
-            QLineEdit:hover { border: 1px solid %s; }
-            QLineEdit:focus { border: 1px solid %s; }
-        """ % (DARK_COLORS["card"], DARK_COLORS["text"], DARK_COLORS["border"],
-               DARK_COLORS["accent"], DARK_COLORS["accent"])
-
-    def _check_style(self):
-        return """
-            QCheckBox {
-                color: %s;
-                spacing: 8px;
-            }
-            QCheckBox::indicator {
-                width: 18px;
-                height: 18px;
-                border: 2px solid %s;
-                border-radius: 4px;
-                background: %s;
-            }
-            QCheckBox::indicator:checked {
-                background: %s;
-                border-color: %s;
-            }
-            QCheckBox::indicator:hover {
-                border-color: %s;
-            }
-        """ % (DARK_COLORS["text"], DARK_COLORS["border"], DARK_COLORS["card"],
-               DARK_COLORS["accent"], DARK_COLORS["accent"], DARK_COLORS["accent"])
 
     def _show_window(self):
         self.showNormal()
         self.activateWindow()
         self.raise_()
 
-    def _tray_activated(self, reason):
-        if reason == QSystemTrayIcon.DoubleClick:
-            self._show_window()
-
-    def _quit_app(self):
-        self.clicker.stop()
+    def _quit(self):
+        for mod in [self.clicker, self.matcher, self.recorder, self.keyboard]:
+            mod.stop()
         self._tray.hide()
         QApplication.quit()
 
+    def _setup_logging(self):
+        root_logger = logging.getLogger()
+        for old in root_logger.handlers[:]:
+            root_logger.removeHandler(old)
+        root_logger.addHandler(self._log_handler)
+        root_logger.setLevel(logging.DEBUG)
+        logging.info(f"Function Mouse v{APP_VERSION} 已就绪")
+
     def closeEvent(self, event):
-        if self.config.data.minimize_to_tray and self._tray:
+        if self.config.data.close_to_tray:
+            self._tray.showMessage(
+                f"Function Mouse v{APP_VERSION}",
+                "已最小化到托盘",
+                QSystemTrayIcon.Information, 1500,
+            )
             event.ignore()
             self.hide()
-            self._tray.showMessage(
-                "Function Mouse",
-                "程序已最小化到系统托盘",
-                QSystemTrayIcon.Information,
-                1500
-            )
         else:
-            self.clicker.stop()
-            event.accept()
+            self._quit()
+
+
+
