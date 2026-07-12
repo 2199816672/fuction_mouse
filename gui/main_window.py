@@ -21,12 +21,11 @@ from PySide6.QtGui import QFont, QColor, QIcon, QPixmap, QPainter, QAction
 
 try:
     from qfluentwidgets import (
-        setTheme, Theme, FluentIcon as FIcon,
-        PrimaryPushButton, PushButton, ToggleButton, ToggleSwitch,
-        CardWidget, TitleLabel, SubtitleLabel, BodyLabel, CaptionLabel,
-        ComboBox, SpinBox, Slider, CheckBox, LineEdit,
+        setTheme, Theme,
+        PrimaryPushButton, PushButton,
+        TitleLabel, SubtitleLabel, BodyLabel, CaptionLabel,
+        CheckBox, LineEdit, ComboBox, SpinBox, Slider,
         SmoothScrollArea, InfoBar, InfoBarPosition,
-        NavigationInterface, NavigationItemPosition, NavigationWidget,
         setCustomStyleSheet
     )
     HAS_FLUENT = True
@@ -436,7 +435,8 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(12)
 
-        cfg = self.config.data.current_profile
+        profile = self.config.data.current_profile
+        cfg = self.config.data
 
         card1 = ConfigCard("点击设置")
         c1_layout = card1._layout
@@ -446,7 +446,7 @@ class MainWindow(QMainWindow):
         row1.addStretch()
         self._click_type_combo = QComboBox()
         self._click_type_combo.addItems(["左键", "右键", "中键"])
-        self._click_type_combo.setCurrentIndex({"left": 0, "right": 1, "middle": 2}.get(cfg.click_type, 0))
+        self._click_type_combo.setCurrentIndex({"left": 0, "right": 1, "middle": 2}.get(profile.click_type, 0))
         self._click_type_combo.setFixedWidth(120)
         self._click_type_combo.setStyleSheet(self._combo_style())
         self._click_type_combo.currentIndexChanged.connect(self._save_config)
@@ -458,7 +458,7 @@ class MainWindow(QMainWindow):
         row2.addStretch()
         self._interval_spin = QSpinBox()
         self._interval_spin.setRange(1, 10000)
-        self._interval_spin.setValue(cfg.interval_ms)
+        self._interval_spin.setValue(profile.interval_ms)
         self._interval_spin.setSuffix(" ms")
         self._interval_spin.setFixedWidth(120)
         self._interval_spin.setStyleSheet(self._spin_style())
@@ -471,7 +471,7 @@ class MainWindow(QMainWindow):
         row3.addStretch()
         self._random_spin = QSpinBox()
         self._random_spin.setRange(0, 5000)
-        self._random_spin.setValue(cfg.random_offset_ms)
+        self._random_spin.setValue(profile.random_offset_ms)
         self._random_spin.setSuffix(" ms")
         self._random_spin.setFixedWidth(120)
         self._random_spin.setStyleSheet(self._spin_style())
@@ -486,7 +486,7 @@ class MainWindow(QMainWindow):
 
         row4 = QHBoxLayout()
         self._unlimited_check = QCheckBox("无限点击")
-        self._unlimited_check.setChecked(cfg.total_clicks == 0)
+        self._unlimited_check.setChecked(profile.total_clicks == 0)
         self._unlimited_check.setStyleSheet(self._check_style())
         self._unlimited_check.toggled.connect(self._on_unlimited_toggled)
         row4.addWidget(self._unlimited_check)
@@ -498,9 +498,9 @@ class MainWindow(QMainWindow):
         row5.addStretch()
         self._total_spin = QSpinBox()
         self._total_spin.setRange(1, 9999999)
-        self._total_spin.setValue(cfg.total_clicks if cfg.total_clicks > 0 else 100)
+        self._total_spin.setValue(profile.total_clicks if profile.total_clicks > 0 else 100)
         self._total_spin.setFixedWidth(120)
-        self._total_spin.setEnabled(cfg.total_clicks > 0)
+        self._total_spin.setEnabled(profile.total_clicks > 0)
         self._total_spin.setStyleSheet(self._spin_style())
         self._total_spin.valueChanged.connect(self._save_config)
         row5.addWidget(self._total_spin)
@@ -535,7 +535,7 @@ class MainWindow(QMainWindow):
         c4_layout = card4._layout
 
         self._tray_check = QCheckBox("最小化到托盘")
-        self._tray_check.setChecked(self.config.data.minimize_to_tray)
+        self._tray_check.setChecked(cfg.minimize_to_tray)
         self._tray_check.setStyleSheet(self._check_style())
         self._tray_check.toggled.connect(lambda v: self.config.update(minimize_to_tray=v))
         c4_layout.addWidget(self._tray_check)
