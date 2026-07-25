@@ -358,19 +358,18 @@ class MainWindow(FluentWindow):
         cfg = self.config.data
         if hasattr(self, "_tray") and self._tray is not None:
             self._tray.setVisible(cfg.close_to_tray)
-        if self._hotkey_registered:
+        try:
+            import keyboard as kb
+            kb.unhook_all()
+        except Exception:
+            pass
+        for listener in self._mouse_listeners:
             try:
-                import keyboard as kb
-                kb.unhook_all()
+                listener.stop()
             except Exception:
                 pass
-            for listener in self._mouse_listeners:
-                try:
-                    listener.stop()
-                except Exception:
-                    pass
-            self._mouse_listeners.clear()
-            self._setup_hotkeys()
+        self._mouse_listeners.clear()
+        self._setup_hotkeys()
 
     def _check_update(self):
         from qfluentwidgets import InfoBar
@@ -522,19 +521,19 @@ class MainWindow(FluentWindow):
                 if val == "鼠标中键":
                     self._start_mouse_hotkey(page_idx)
                 else:
-                    kb.add_hotkey(val.lower(), lambda idx=page_idx: self._hotkey_toggle_by_idx(idx), suppress=True)
+                    kb.add_hotkey(val.lower(), lambda idx=page_idx: self._hotkey_toggle_by_idx(idx))
 
             stop_val = cfg.hk_stop
             if stop_val == "鼠标中键":
                 self._start_mouse_hotkey(-1)
             else:
-                kb.add_hotkey(stop_val.lower(), self._act_stop, suppress=True)
+                kb.add_hotkey(stop_val.lower(), self._act_stop)
 
             self._hotkey_registered = True
             logging.info(f"快捷键: 连点器={cfg.hk_clicker} 识图={cfg.hk_matcher} "
                         f"录制={cfg.hk_recorder} 键盘={cfg.hk_keyboard} 停止={cfg.hk_stop}")
-        except Exception:
-            logging.info("键盘快捷键不可用，使用窗口焦点内按键")
+        except Exception as e:
+            logging.warning(f"键盘快捷键注册失败: {e}")
 
     def _start_mouse_hotkey(self, page_idx):
         from pynput import mouse as pynput_mouse
