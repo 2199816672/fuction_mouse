@@ -507,33 +507,38 @@ class MainWindow(FluentWindow):
     def _setup_hotkeys(self):
         self._hotkey_registered = False
         self._mouse_listeners = []
-        try:
-            import keyboard as kb
-            cfg = self.config.data
-            key_map = {
-                "hk_clicker": 0,
-                "hk_matcher": 1,
-                "hk_recorder": 2,
-                "hk_keyboard": 3,
-            }
-            for cfg_key, page_idx in key_map.items():
-                val = getattr(cfg, cfg_key, "F6")
-                if val == "鼠标中键":
-                    self._start_mouse_hotkey(page_idx)
-                else:
-                    kb.add_hotkey(val.lower(), lambda idx=page_idx: self._hotkey_toggle_by_idx(idx))
+        cfg = self.config.data
 
-            stop_val = cfg.hk_stop
-            if stop_val == "鼠标中键":
-                self._start_mouse_hotkey(-1)
+        key_map = {
+            "hk_clicker": 0,
+            "hk_matcher": 1,
+            "hk_recorder": 2,
+            "hk_keyboard": 3,
+        }
+        for cfg_key, page_idx in key_map.items():
+            val = getattr(cfg, cfg_key, "F6")
+            if val == "鼠标中键":
+                self._start_mouse_hotkey(page_idx)
             else:
-                kb.add_hotkey(stop_val.lower(), self._act_stop)
+                try:
+                    import keyboard as kb
+                    kb.add_hotkey(val.lower(), lambda idx=page_idx: self._hotkey_toggle_by_idx(idx))
+                except Exception as e:
+                    logging.warning(f"注册快捷键 {val} 失败: {e}")
 
-            self._hotkey_registered = True
-            logging.info(f"快捷键: 连点器={cfg.hk_clicker} 识图={cfg.hk_matcher} "
-                        f"录制={cfg.hk_recorder} 键盘={cfg.hk_keyboard} 停止={cfg.hk_stop}")
-        except Exception as e:
-            logging.warning(f"键盘快捷键注册失败: {e}")
+        stop_val = cfg.hk_stop
+        if stop_val == "鼠标中键":
+            self._start_mouse_hotkey(-1)
+        else:
+            try:
+                import keyboard as kb
+                kb.add_hotkey(stop_val.lower(), self._act_stop)
+            except Exception as e:
+                logging.warning(f"注册停止快捷键 {stop_val} 失败: {e}")
+
+        self._hotkey_registered = True
+        logging.info(f"快捷键: 连点器={cfg.hk_clicker} 识图={cfg.hk_matcher} "
+                     f"录制={cfg.hk_recorder} 键盘={cfg.hk_keyboard} 停止={cfg.hk_stop}")
 
     def _start_mouse_hotkey(self, page_idx):
         from pynput import mouse as pynput_mouse
