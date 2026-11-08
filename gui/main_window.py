@@ -8,7 +8,6 @@ import sys
 import time
 import logging
 import threading
-from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, Signal, QObject
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon, QMenu
@@ -21,7 +20,7 @@ from core.clicker import MouseClicker, ClickState
 from core.image_matcher import ImageMatcher, MatchState
 from core.recorder import Recorder, RecordState
 from core.keyboard_emulator import KeyboardEmulator, KeyboardState
-from core.config import Config, APP_VERSION, RECORDS_DIR
+from core.config import APP_VERSION, Config, RECORDS_DIR, resource_path
 
 from gui.clicker_page import ClickerPage
 from gui.matcher_page import MatcherPage
@@ -69,7 +68,7 @@ class LogHandler(logging.Handler):
 
 
 class MainWindow(FluentWindow):
-    _ICON_PATH = str(Path(__file__).parent.parent / "assets" / "icons.png")
+    _ICON_PATH = str(resource_path("assets/icons.png"))
 
     def __init__(self):
         super().__init__()

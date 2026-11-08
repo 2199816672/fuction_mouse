@@ -19,7 +19,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+from core.config import APP_ROOT
+
+PROJECT_ROOT = APP_ROOT
 MODELS_DIR = PROJECT_ROOT / "models" / "ocr"
 
 # 方向分类模型（判断文字是否倒置），所有 PP-OCR 组合共用，约 0.6 MB。

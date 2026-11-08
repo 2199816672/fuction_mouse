@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """集中式扁平主题（增强版）"""
-from pathlib import Path
+from core.config import resource_path
 
 
-_ARROW_ICON = (
-    Path(__file__).resolve().parent.parent / "assets" / "chevron_down.svg"
-).as_posix()
+_ARROW_ICON = resource_path("assets/chevron_down.svg").as_posix()
 
 
 class Palette:

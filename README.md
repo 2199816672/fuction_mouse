@@ -91,6 +91,7 @@ models/ocr/custom_*/       # 通过“导入本地模型”复制进来的模型
 ## 更新日志
 
 ### v1.1.0
+- **提供免安装 Windows 可执行版**：Release 压缩包解压后双击 `FunctionMouse.exe` 即可运行，无需安装 Python
 - **新增「像素点」识别任务**：在窗口截图上直接点击取色，用「相对坐标 + RGB 容差」判断画面，支持全部满足 / 任一满足，适合按钮亮起、血条颜色等稳定色块
 - 识图任务支持一键清理未使用的模板图片，导入方案时校验图片路径
 - 修复录完事件后计数为 0、无法回放的问题；回放可视化改为线程安全更新
@@ -112,12 +113,31 @@ models/ocr/custom_*/       # 通过“导入本地模型”复制进来的模型
 | F10 | 键盘模拟 开始/暂停 |
 | F8 | 停止全部任务 |
 
-## 安装
+## 下载与运行
+
+### 方式一：Windows 可执行版（推荐）
+
+1. 在 [Releases](https://github.com/2199816672/fuction_mouse/releases) 下载 `FunctionMouse-v1.1.0-win64.zip`
+2. 解压到任意目录（请先解压，不要直接在压缩包里双击）
+3. 双击 `FunctionMouse.exe` 启动，无需安装 Python
+
+> 首次启动可能需要几秒；如果 Windows 提示「已保护你的电脑」，点「更多信息 → 仍要运行」。
+> 配置、模板和录像会保存在 exe 同目录下。
+
+### 方式二：源码运行
 
 ```bash
 pip install -r requirements.txt
 python main.py
 ```
+
+### 自行打包 exe
+
+```bash
+build_exe.bat
+```
+
+生成结果在 `dist\FunctionMouse\FunctionMouse.exe`，整个 `dist\FunctionMouse` 文件夹压缩后即可分发。
 
 ## 测试
 
@@ -146,6 +166,7 @@ python tests/test_live_functional.py
 ```
 mouse_auto/
 ├ main.py                 # 程序入口
+├ build_exe.bat           # 打包 Windows 可执行程序
 ├ config.json             # 配置文件（运行后自动生成）
 ├ requirements.txt        # 依赖列表
 ├ tests/
@@ -168,6 +189,7 @@ mouse_auto/
 │  └── theme.py           # Fluent Design 暗色主题
 ├ assets/
 │  ├── icons.png          # 应用图标
+│  ├── icons.ico          # exe 图标
 │  └── chevron_down.svg   # 下拉框箭头
 ├ models/
 │  └── ocr/               # 下载 / 导入的 OCR 模型

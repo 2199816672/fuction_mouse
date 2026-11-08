@@ -1,0 +1,11 @@
+Function Mouse v1.1.0 使用说明
+================================
+
+1. 解压整个文件夹到任意目录（请不要只复制 exe，_internal 文件夹必须一起保留）。
+2. 双击 FunctionMouse.exe 启动，无需安装 Python。
+3. config.json、templates、records 会自动生成在 exe 同目录。
+4. 文字识别（OCR）模型未内置。第一次使用文字识别时，请按提示到
+   「设置 → 文字识别模型（OCR）」下载推荐模型，或导入本地 ONNX 模型。
+5. 如果 Windows 提示「已保护你的电脑」，点「更多信息 → 仍要运行」。
+
+官网 / 反馈：https://github.com/2199816672/fuction_mouse

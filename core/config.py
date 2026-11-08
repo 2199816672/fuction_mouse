@@ -1,14 +1,35 @@
 import json
 import logging
 import os
+import sys
 from pathlib import Path
 from dataclasses import dataclass, field, asdict
 
 APP_VERSION = "1.1.0"
 
-CONFIG_PATH = Path(__file__).parent.parent / "config.json"
-TEMPLATES_DIR = Path(__file__).parent.parent / "templates"
-RECORDS_DIR = Path(__file__).parent.parent / "records"
+
+def _app_root() -> Path:
+    """可写的程序目录。
+
+    PyInstaller 打包后 ``__file__`` 指向临时解压目录，配置 / 模板 / 录像必须
+    放在 exe 同目录才能持久化；源码运行时仍然是项目根目录。
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+APP_ROOT = _app_root()
+
+CONFIG_PATH = APP_ROOT / "config.json"
+TEMPLATES_DIR = APP_ROOT / "templates"
+RECORDS_DIR = APP_ROOT / "records"
+
+
+def resource_path(relative: str) -> Path:
+    """只读资源（图标、样式等）路径，打包后从 exe 内置资源目录读取。"""
+    base = Path(getattr(sys, "_MEIPASS", APP_ROOT))
+    return base / relative
 
 
 @dataclass
