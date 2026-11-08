@@ -68,8 +68,20 @@ ENV/
 .DS_Store
 Thumbs.db
 
-# Config (optional, keep for dev)
-# config.json
+# Config / runtime data (generated on first run)
+/config.json
+/config.json.broken
+/templates/picked/
+/templates/shared/
+/records/
+
+# Local debug artifacts
+/output.txt
+/startup_err.txt
+/py_script.py
+
+# OCR models downloaded / imported at runtime
+models/ocr/
 
 # Logs
 logs/

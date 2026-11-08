@@ -4,6 +4,11 @@
 from pathlib import Path
 
 
+_ARROW_ICON = (
+    Path(__file__).resolve().parent.parent / "assets" / "chevron_down.svg"
+).as_posix()
+
+
 class Palette:
     BG = "#0a0a0c"
     BG_INPUT = "#141416"
@@ -66,7 +71,12 @@ def build_stylesheet() -> str:
     return f"""
 * {{
     font-family: {_FONT};
-    outline: none;
+}}
+/* 只移除控件的虚线焦点框，键盘操作时仍然要能看出焦点在哪：
+   输入框 / 下拉框 / 按钮各自已有边框或背景变化，这里补一条统一的焦点描边。 */
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus,
+QComboBox:focus, QTextEdit:focus, QPlainTextEdit:focus {{
+    border: 1px solid {p.ACCENT};
 }}
 QWidget {{
     color: {p.TEXT};
@@ -142,7 +152,7 @@ QPushButton:disabled {{ color: {p.TEXT_DISABLED}; background: {p.SURFACE}; borde
 QPushButton[kind="primary"] {{
     background: {p.PRIMARY};
     border: 1px solid {p.PRIMARY};
-    color: #ffffff;
+    color: {p.PRIMARY_TEXT};
     font-weight: 600;
 }}
 QPushButton[kind="primary"]:hover {{ background: {p.PRIMARY_HOVER}; border-color: {p.PRIMARY_HOVER}; }}
@@ -229,10 +239,11 @@ QComboBox::drop-down {{
     width: 28px;
 }}
 QComboBox::down-arrow {{
-    image: none;
-    border-left: 5px solid transparent;
-    border-right: 5px solid transparent;
-    border-top: 6px solid {p.TEXT_MUTED};
+    /* 用一张 SVG 折线箭头；Qt 的 ::down-arrow 不支持 CSS 三角形 hack
+       （透明左右边框 + 实心上边框会被画成一个实心小方块）。 */
+    image: url({_ARROW_ICON});
+    width: 12px;
+    height: 12px;
 }}
 QComboBox QAbstractItemView {{
     background: {p.SURFACE};

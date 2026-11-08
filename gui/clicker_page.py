@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (
     QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton,
     QVBoxLayout, QWidget, QSpinBox, QTextEdit,
 )
-from gui.widgets import FlatCheckBox
+from gui.widgets import FlatCheckBox, UnitSpinBox
 
 
 class ClickerPage(QWidget):
@@ -14,6 +14,7 @@ class ClickerPage(QWidget):
     stopClicked = Signal()
     clearCount = Signal()
     getCursorPos = Signal()
+    jumpClicked = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -102,19 +103,17 @@ class ClickerPage(QWidget):
         lbl2.setObjectName("fieldLabel")
         lbl2.setFixedWidth(80)
         row2.addWidget(lbl2)
-        self.interval_spin = QSpinBox()
+        self.interval_spin = UnitSpinBox("ms")
         self.interval_spin.setRange(1, 10000)
         self.interval_spin.setValue(100)
-        self.interval_spin.setSuffix(" ms")
         self.interval_spin.setFixedWidth(120)
         row2.addWidget(self.interval_spin)
         rand_label = QLabel("随机偏移")
         rand_label.setObjectName("fieldLabel")
         row2.addWidget(rand_label)
-        self.random_spin = QSpinBox()
+        self.random_spin = UnitSpinBox("ms")
         self.random_spin.setRange(0, 5000)
         self.random_spin.setValue(0)
-        self.random_spin.setSuffix(" ms")
         self.random_spin.setFixedWidth(120)
         row2.addWidget(self.random_spin)
         row2.addStretch(1)
@@ -152,6 +151,11 @@ class ClickerPage(QWidget):
         self.pos_mode.setFixedWidth(140)
         row4.addWidget(self.pos_mode)
         row4.addStretch(1)
+        # 实时显示当前光标位置：设置固定坐标时可对照参考
+        self.live_pos_label = QLabel("当前鼠标: (0, 0)")
+        self.live_pos_label.setObjectName("caption")
+        self.live_pos_label.setStyleSheet("color: #71717a;")
+        row4.addWidget(self.live_pos_label)
         cl.addLayout(row4)
 
         row5 = QHBoxLayout()
@@ -163,7 +167,7 @@ class ClickerPage(QWidget):
         self.pos_x_label.setObjectName("fieldLabel")
         row5.addWidget(self.pos_x_label)
         self.pos_x_spin = QSpinBox()
-        self.pos_x_spin.setRange(0, 9999)
+        self.pos_x_spin.setRange(-100000, 100000)
         self.pos_x_spin.setValue(0)
         self.pos_x_spin.setFixedWidth(90)
         self.pos_x_spin.setEnabled(False)
@@ -172,17 +176,31 @@ class ClickerPage(QWidget):
         self.pos_y_label.setObjectName("fieldLabel")
         row5.addWidget(self.pos_y_label)
         self.pos_y_spin = QSpinBox()
-        self.pos_y_spin.setRange(0, 9999)
+        self.pos_y_spin.setRange(-100000, 100000)
         self.pos_y_spin.setValue(0)
         self.pos_y_spin.setFixedWidth(90)
         self.pos_y_spin.setEnabled(False)
         row5.addWidget(self.pos_y_spin)
-        self.get_pos_btn = QPushButton("获取当前坐标")
+        self.get_pos_btn = QPushButton("捕获坐标")
         self.get_pos_btn.setProperty("kind", "accent")
         self.get_pos_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.get_pos_btn.setEnabled(False)
+        self.get_pos_btn.setToolTip(
+            "点击后把当前光标坐标填入输入框；\n"
+            "更推荐直接按快捷键捕获（默认 F9，可在设置页修改），鼠标不用移动。"
+        )
         self.get_pos_btn.clicked.connect(self.getCursorPos.emit)
         row5.addWidget(self.get_pos_btn)
+        self.jump_btn = QPushButton("跳转")
+        self.jump_btn.setProperty("kind", "ghost")
+        self.jump_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.jump_btn.setEnabled(False)
+        self.jump_btn.setToolTip(
+            "让鼠标立即移动到上面输入的坐标，用于确认位置是否正确；\n"
+            "也可按快捷键触发（默认 F11，可在设置页修改）。"
+        )
+        self.jump_btn.clicked.connect(self.jumpClicked.emit)
+        row5.addWidget(self.jump_btn)
         row5.addStretch(1)
         cl.addLayout(row5)
         self.pos_mode.currentIndexChanged.connect(self._on_pos_mode_changed)
@@ -251,6 +269,18 @@ class ClickerPage(QWidget):
         self.pos_x_spin.setEnabled(fixed)
         self.pos_y_spin.setEnabled(fixed)
         self.get_pos_btn.setEnabled(fixed)
+        self.jump_btn.setEnabled(fixed)
+
+    def capture_pos(self, x, y):
+        """捕获坐标：自动切到固定位置模式并填入，鼠标不用移动。"""
+        self.pos_mode.setCurrentIndex(1)
+        self.set_cursor_pos(x, y)
+
+    def set_live_cursor_pos(self, x, y):
+        self.live_pos_label.setText(f"当前鼠标: ({x}, {y})")
+
+    def get_fixed_pos(self):
+        return self.pos_x_spin.value(), self.pos_y_spin.value()
 
     def set_status(self, text, color="#52525b"):
         self.status_label.setText(text)
