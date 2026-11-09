@@ -9,9 +9,11 @@ import time
 import logging
 import threading
 
-from PySide6.QtCore import Qt, QTimer, Signal, QObject
-from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon, QMenu
-from PySide6.QtGui import QIcon, QAction
+from PySide6.QtCore import Qt, QTimer, Signal, QObject, QUrl
+from PySide6.QtWidgets import (
+    QApplication, QMessageBox, QPushButton, QSystemTrayIcon, QMenu,
+)
+from PySide6.QtGui import QIcon, QAction, QDesktopServices
 from qfluentwidgets import FluentWindow, FluentIcon
 
 sys.path.insert(0, __import__("os").path.dirname(__import__("os").path.abspath(__file__)))
@@ -21,6 +23,7 @@ from core.image_matcher import ImageMatcher, MatchState
 from core.recorder import Recorder, RecordState
 from core.keyboard_emulator import KeyboardEmulator, KeyboardState
 from core.config import APP_VERSION, Config, RECORDS_DIR, resource_path
+from core import updater
 
 from gui.clicker_page import ClickerPage
 from gui.matcher_page import MatcherPage
@@ -28,6 +31,9 @@ from gui.recorder_page import RecorderPage
 from gui.keyboard_page import KeyboardPage
 from gui.settings_page import SettingsPage
 from gui.theme import Palette, button_stylesheet, setup_window_chrome
+from gui.update_dialog import (
+    UpdateDialog, DownloadDialog, UPGRADE, OPEN_PAGE, LATER,
+)
 
 
 class _LogEmitter(QObject):
@@ -48,6 +54,12 @@ class _UiBridge(QObject):
     hotkeyToggle = Signal(int)
     hotkeyStop = Signal()
     updateResult = Signal(str, str, str)
+    # 应用内升级：发现新版 / 下载进度 / 下载结果都必须回到 GUI 线程
+    updateFound = Signal(object, bool)
+    # 末尾的 generation 用来丢弃「已取消但线程还没退出」的旧任务迟到信号，
+    # 否则旧任务的失败结果会覆盖新一次下载的完成状态。
+    updateProgress = Signal(int, int, int)
+    updateFinished = Signal(bool, str, str, int)
     # 回放线程要驱动界面上的“正在回放”提示；必须经过信号回到 GUI 线程，
     # 直接在播放线程里 setText 会导致 Qt 控件跨线程访问（偶发崩溃 / 花屏）。
     playEvent = Signal(object)
@@ -110,8 +122,18 @@ class MainWindow(FluentWindow):
         self._ui_bridge.hotkeyToggle.connect(self._hotkey_toggle_by_idx)
         self._ui_bridge.hotkeyStop.connect(self._act_stop)
         self._ui_bridge.updateResult.connect(self._on_update_result)
+        self._ui_bridge.updateFound.connect(self._on_update_found)
+        self._ui_bridge.updateProgress.connect(self._on_update_progress)
+        self._ui_bridge.updateFinished.connect(self._on_update_finished)
         self._ui_bridge.playEvent.connect(self.recorder_page.show_play_visualization)
         self._ui_bridge.hotkeyCall.connect(self._on_hotkey_call)
+        self._upgrade_dialog = None       # 当前打开的升级对话框（含确认框）
+        self._upgrade_cancel = None
+        self._upgrade_info = None
+        self._upgrade_busy = False        # 确认框 / 下载任一阶段都算忙，防止叠加
+        self._upgrade_generation = 0     # 每次下载递增，隔离旧任务的迟到信号
+        self._upgrade_worker = None
+        self._pending_install_path = None
 
         # 录制器在“保存/加载/清空”时也要能输出日志；回放可视化回调必须
         # 一开始就装好，否则"只加载录像、从未录制过"时界面不会显示正在回放。
@@ -140,7 +162,12 @@ class MainWindow(FluentWindow):
         self._cursor_timer.timeout.connect(self._update_live_cursor)
         self._cursor_timer.start()
 
-        QTimer.singleShot(2500, self._auto_check_update)
+        # 持有实例而不是静态 singleShot：退出时可以显式停止，避免退出窗口期
+        # 又启动一次最多 10 秒的联网检查线程。
+        self._auto_check_timer = QTimer(self)
+        self._auto_check_timer.setSingleShot(True)
+        self._auto_check_timer.timeout.connect(self._auto_check_update)
+        self._auto_check_timer.start(2500)
 
         self.setWindowTitle(f"Function Mouse v{APP_VERSION}")
         self.resize(1200, 720)
@@ -414,6 +441,14 @@ class MainWindow(FluentWindow):
         logging.info("计数已清空")
 
     # ─── 录制 ────────────────────────────────────────
+    def _confirm_action(self, title, content, yes_text="确定"):
+        """清空录像等不可撤销操作的统一确认框。"""
+        from qfluentwidgets import MessageBox
+        box = MessageBox(title, content, self)
+        box.yesButton.setText(yes_text)
+        box.cancelButton.setText("取消")
+        return box.exec() == 1
+
     def _rec_start(self):
         # 其他模块正在模拟鼠标/键盘时开始录制，会把自动操作也录进文件。
         if (
@@ -422,6 +457,15 @@ class MainWindow(FluentWindow):
             or self.keyboard.state != KeyboardState.IDLE
         ):
             logging.warning("其他功能正在运行，请先停止后再开始录制")
+            self._refresh_ui()
+            return
+        # start_record() 会 clear() 掉内存里的全部事件；加载过录像或刚录完
+        # 还没保存时再点一次「开始录制」必须先确认，否则数据不可恢复。
+        if self.recorder.operation_count > 0 and not self._confirm_action(
+                "开始新录制",
+                f"当前已有 {self.recorder.operation_count} 个操作。\n"
+                "开始新录制会清空它们且无法撤销，如需保留请先「保存录制」。",
+                "清空并开始"):
             self._refresh_ui()
             return
         self.recorder.set_callbacks(
@@ -434,7 +478,7 @@ class MainWindow(FluentWindow):
         mode_map = {0: "both", 1: "mouse", 2: "keyboard"}
         mode = mode_map.get(self.recorder_page.record_mode.currentIndex(), "both")
         self._save_tool_settings()
-        self.recorder.start_record(mode)
+        self.recorder.start_record(mode, overwrite=True)
         self._refresh_ui()
 
     def _rec_stop(self):
@@ -448,6 +492,10 @@ class MainWindow(FluentWindow):
 
     def _rec_save(self):
         from PySide6.QtWidgets import QFileDialog
+        # 空录像不能覆盖用户选中的已有文件（文件对话框只提示覆盖，不会拦空数据）
+        if self.recorder.operation_count == 0:
+            logging.warning("当前没有录制内容，已取消保存")
+            return
         path, _ = QFileDialog.getSaveFileName(self, "保存录制", str(RECORDS_DIR), "JSON (*.json)")
         if path:
             if not path.lower().endswith(".json"):
@@ -462,6 +510,11 @@ class MainWindow(FluentWindow):
             self._refresh_ui()
 
     def _rec_clear(self):
+        if self.recorder.operation_count > 0 and not self._confirm_action(
+                "清空录制",
+                f"将清空当前 {self.recorder.operation_count} 个操作，且无法撤销。",
+                "清空"):
+            return
         self.recorder.clear()
         self._refresh_ui()
 
@@ -769,57 +822,57 @@ class MainWindow(FluentWindow):
                 log_text.document().setMaximumBlockCount(limit)
 
     def _auto_check_update(self):
+        if getattr(self, "_is_quitting", False):
+            return
         if getattr(self.config.data, "auto_check_update", True):
-            # 自动检查只在"确实有新版本"时提示，开机自启不再弹出无意义的通知
+            # 自动检查只在"确实有新版本"时提示，且用可点击的提示条，不打断启动
             self._check_update(silent=True)
 
     @staticmethod
     def _version_tuple(version):
-        import re
-        parts = re.findall(r"\d+", str(version or ""))[:4]
-        # 补齐到固定 4 段，(1,2) 与 (1,2,0) 才能正确比较
-        parts += ["0"] * (4 - len(parts))
-        return tuple(int(p) for p in parts)
+        # 保留给回归测试与旧调用，实际比较统一走 core.updater
+        return updater.version_tuple(version)
+
+    def _emit_if_alive(self, signal, *args):
+        """工作线程发射信号前确认窗口仍存活，避免退出后操作已销毁对象。"""
+        if self._update_stop.is_set():
+            return
+        try:
+            signal.emit(*args)
+        except RuntimeError:
+            pass
 
     def _check_update(self, silent=False):
-        import urllib.request
-        import json
-
+        if getattr(self, "_is_quitting", False):
+            return
+        # 自动检查的提示条 15 秒后会消失；设置页按钮会保留「发现新版」状态，
+        # 再点它直接重新打开升级确认框，不必重新联网查询一次。
+        if not silent and self._upgrade_info and self.settings_page.has_update_hint():
+            self._prompt_upgrade(self._upgrade_info)
+            return
         thread = getattr(self, "_update_thread", None)
         if thread is not None and thread.is_alive():
             return  # 重复点击时不要叠加多个请求 / 提示条
-
-        def _safe_emit(*args):
-            if self._update_stop.is_set():
-                return
-            try:
-                self._ui_bridge.updateResult.emit(*args)
-            except RuntimeError:
-                # 窗口已销毁（请求期间用户退出了程序）
-                pass
+        bridge = self._ui_bridge
 
         def _do_check():
             try:
-                url = "https://api.github.com/repos/2199816672/fuction_mouse/releases/latest"
-                req = urllib.request.Request(url, headers={"User-Agent": "FunctionMouse"})
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    data = json.loads(resp.read().decode())
-                remote_ver = str(data.get("tag_name", "")).lstrip("vV")
-                if remote_ver and self._version_tuple(remote_ver) > self._version_tuple(APP_VERSION):
-                    _safe_emit(
-                        "warning", "有新版本",
-                        f"发现新版本 v{remote_ver}，请到 GitHub Releases 下载安装包。",
-                    )
-                elif not silent:
-                    _safe_emit("success", "检查更新", f"当前版本 v{APP_VERSION}，已是最新。")
-            except Exception:
-                # except 分支里的 emit 同样要保护，否则窗口销毁后会变成
-                # 线程内未处理异常（--windowed 下看不到任何提示）。
+                info = updater.fetch_latest_release()
+            except Exception as exc:
+                logging.info(f"检查更新失败: {exc}")
                 if not silent:
-                    _safe_emit(
-                        "info", "检查更新",
-                        f"当前版本 v{APP_VERSION}，无法连接服务器。",
+                    self._emit_if_alive(
+                        bridge.updateResult, "warning", "检查更新失败", str(exc),
                     )
+                return
+            if not updater.is_newer(info.version, APP_VERSION):
+                if not silent:
+                    self._emit_if_alive(
+                        bridge.updateResult, "success", "检查更新",
+                        f"当前版本 v{APP_VERSION}，已是最新。",
+                    )
+                return
+            self._emit_if_alive(bridge.updateFound, info, silent)
 
         self._update_thread = threading.Thread(target=_do_check, daemon=True)
         self._update_thread.start()
@@ -833,6 +886,159 @@ class MainWindow(FluentWindow):
             InfoBar.success(title=title, content=message, duration=duration, parent=self)
         else:
             InfoBar.info(title=title, content=message, duration=duration, parent=self)
+
+    # ── 应用内一键升级 ────────────────────────────────────────────────
+
+    def _on_update_found(self, info, silent=False):
+        """发现新版本：自动检查给可点击提示条，手动检查直接弹升级对话框。"""
+        if getattr(self, "_is_quitting", False) or self._upgrade_busy:
+            return
+        self._upgrade_info = info
+        # 提示条会消失，设置页留一个持久入口，避免用户错过 15 秒窗口后没处点。
+        try:
+            self.settings_page.set_update_hint(info.version)
+        except Exception as exc:
+            logging.warning(f"无法标记新版本入口: {exc}")
+        if silent:
+            from qfluentwidgets import InfoBar
+            bar = InfoBar.warning(
+                title=f"发现新版本 v{info.version}",
+                content="点击右侧按钮即可下载并一键升级，也可到设置页点「发现新版」。",
+                duration=15000, parent=self,
+            )
+            btn = QPushButton("立即升级")
+            btn.setStyleSheet(button_stylesheet("accent"))
+            # accent 样式是 9px 上下 padding + 14px 字，28px 会裁掉文字
+            btn.setFixedHeight(34)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(lambda: self._on_update_found(info, False))
+            bar.addWidget(btn)
+            return
+        self._prompt_upgrade(info)
+
+    def _prompt_upgrade(self, info):
+        if self._upgrade_busy:
+            return
+        self._upgrade_busy = True
+        dlg = UpdateDialog(info, APP_VERSION, self)
+        self._upgrade_dialog = dlg
+        try:
+            code = dlg.exec()
+        finally:
+            # 确认框也必须登记：退出时才能 close 掉它让嵌套事件循环返回
+            self._upgrade_dialog = None
+            self._upgrade_busy = False
+        if code == OPEN_PAGE or (code == UPGRADE and not info.has_installer):
+            self.settings_page.clear_update_hint()
+            QDesktopServices.openUrl(QUrl(info.page_url or updater.RELEASES_URL))
+        elif code == UPGRADE:
+            self.settings_page.clear_update_hint()
+            self._start_upgrade(info)
+        elif code == LATER:
+            # 用户已知晓，按钮恢复「检查更新」，下次点击会重新联网查询
+            self.settings_page.clear_update_hint()
+
+    def _start_upgrade(self, info):
+        if not info.has_installer:
+            QDesktopServices.openUrl(QUrl(info.page_url or updater.RELEASES_URL))
+            return
+        if self._upgrade_busy:
+            return
+        self._upgrade_busy = True
+        self._upgrade_generation += 1
+        generation = self._upgrade_generation
+        cancel = threading.Event()
+        dialog = DownloadDialog(info, cancel, self)
+        self._upgrade_cancel = cancel
+        self._upgrade_dialog = dialog
+        bridge = self._ui_bridge
+
+        def _worker():
+            try:
+                dest = updater.safe_download_path(info)
+                # 上次下载过且校验值没变就直接复用，避免重复下载 100+ MB；
+                # 发布方没给校验值时至少比对大小，半截文件不能复用。
+                if dest.is_file():
+                    if info.sha256 and updater.verify_download(dest, info.sha256) is True:
+                        self._emit_if_alive(
+                            bridge.updateFinished, True, "verified", str(dest), generation)
+                        return
+                    if not info.sha256 and info.setup_size > 0 \
+                            and dest.stat().st_size == info.setup_size:
+                        self._emit_if_alive(
+                            bridge.updateFinished, True, "no-checksum", str(dest), generation)
+                        return
+                updater.download_file(
+                    updater.installer_url(info), dest,
+                    progress_cb=lambda done, total: self._emit_if_alive(
+                        bridge.updateProgress, done, total, generation),
+                    cancel=cancel,
+                    headers=updater.download_headers(),
+                    expected_size=info.setup_size,
+                    expected_sha256=info.sha256,
+                )
+                if cancel.is_set():
+                    raise updater.UpdateCancelled()
+                self._emit_if_alive(
+                    bridge.updateFinished, True,
+                    "verified" if info.sha256 else "no-checksum",
+                    str(dest), generation)
+            except updater.UpdateCancelled:
+                self._emit_if_alive(
+                    bridge.updateFinished, False, "已取消下载", "", generation)
+            except Exception as exc:
+                logging.warning(f"下载更新失败: {exc}")
+                self._emit_if_alive(
+                    bridge.updateFinished, False, f"下载失败：{exc}", "", generation)
+
+        worker = threading.Thread(target=_worker, daemon=True)
+        self._upgrade_worker = worker
+        worker.start()
+        code = 0
+        try:
+            code = dialog.exec()
+        finally:
+            # 取消后线程可能还阻塞在 socket 读上。等一小段时间再放开 busy，
+            # 配合唯一 .part 文件名和 generation，旧线程既不会写坏新包，
+            # 它的迟到结果也不会覆盖新一次下载的对话框状态。
+            if code != UPGRADE or dialog.installer_path is None:
+                cancel.set()
+            try:
+                worker.join(2)
+            except RuntimeError:
+                pass
+            self._upgrade_dialog = None
+            self._upgrade_cancel = None
+            self._upgrade_worker = None
+            self._upgrade_busy = False
+        if code == UPGRADE and dialog.installer_path is not None:
+            self._queue_install(dialog.installer_path)
+
+    def _on_update_progress(self, done, total, generation):
+        if generation != self._upgrade_generation:
+            return
+        dlg = self._upgrade_dialog
+        if dlg is not None and dlg.isVisible():
+            dlg.set_progress(done, total)
+
+    def _on_update_finished(self, ok, message, path, generation):
+        if generation != self._upgrade_generation:
+            return
+        dlg = self._upgrade_dialog
+        if dlg is None or not dlg.isVisible():
+            return
+        if ok:
+            dlg.set_done(path, True if message == "verified" else None)
+        else:
+            dlg.show_error(message)
+
+    def _queue_install(self, path):
+        # 不能在 GUI 还在运行时启动 setup：CloseApplications 会和旧进程抢文件。
+        # 登记推迟到 _quit() 确认事件循环即将退出时，main.py 在 app.exec()
+        # 返回后才真正拉起安装包。
+        self._pending_install_path = str(path)
+        logging.info(f"准备升级，安装包: {path}")
+        self._quit()
 
     def _show_about(self):
         from qfluentwidgets import MessageBox
@@ -1132,16 +1338,27 @@ class MainWindow(FluentWindow):
     def _quit(self):
         self._is_quitting = True
         self._update_stop.set()
-        for timer in (getattr(self, "_tick_timer", None),
-                      getattr(self, "_cursor_timer", None)):
+        # 退出时取消正在下载的安装包，并关掉模态对话框让嵌套事件循环返回
+        cancel = getattr(self, "_upgrade_cancel", None)
+        if cancel is not None:
+            cancel.set()
+        dlg = getattr(self, "_upgrade_dialog", None)
+        if dlg is not None:
+            try:
+                dlg.reject()
+            except RuntimeError:
+                pass
+        timers = (getattr(self, "_tick_timer", None),
+                  getattr(self, "_cursor_timer", None),
+                  getattr(self, "_auto_check_timer", None),
+                  getattr(self, "_matcher_save_timer", None))
+        for timer in timers:
             if timer is not None:
-                timer.stop()
+                try:
+                    timer.stop()
+                except RuntimeError:
+                    pass
         # 退出前把防抖中的识图设置立即落盘，避免最后几秒的修改丢失
-        timer = getattr(self, "_matcher_save_timer", None)
-        if timer is not None and timer.isActive():
-            timer.stop()
-        self._flush_matcher_settings()
-        self._save_tool_settings()
         box = getattr(self, "_ocr_msgbox", None)
         if box is not None:
             try:
@@ -1149,13 +1366,30 @@ class MainWindow(FluentWindow):
             except Exception:
                 pass
             self._ocr_msgbox = None
-        if hasattr(self, "settings_page"):
-            self.settings_page.shutdown()
-        for mod in [self.clicker, self.matcher, self.recorder, self.keyboard]:
-            mod.stop()
-        if getattr(self, "_tray", None) is not None:
-            self._tray.hide()
-        QApplication.quit()
+
+        def _safe(label, fn):
+            # 任一步清理失败都不能阻断退出：否则升级包已排队但程序没关，
+            # 下一次正常退出会莫名其妙触发静默安装。
+            try:
+                fn()
+            except Exception as exc:
+                logging.warning(f"退出时{label}失败（已忽略）: {exc}")
+
+        try:
+            _safe("保存识图设置", self._flush_matcher_settings)
+            _safe("保存工具设置", self._save_tool_settings)
+            if hasattr(self, "settings_page"):
+                _safe("关闭设置页", self.settings_page.shutdown)
+            for mod in [self.clicker, self.matcher, self.recorder, self.keyboard]:
+                _safe("停止模块", mod.stop)
+            if getattr(self, "_tray", None) is not None:
+                _safe("隐藏托盘", self._tray.hide)
+        finally:
+            pending = getattr(self, "_pending_install_path", None)
+            if pending:
+                updater.queue_install(pending)
+            # 无论清理是否异常，都必须真正结束事件循环
+            QApplication.quit()
 
     def _append_log(self, msg):
         for page in self._log_handler._pages:

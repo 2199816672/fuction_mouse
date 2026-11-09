@@ -71,6 +71,9 @@ Thumbs.db
 # Config / runtime data (generated on first run)
 /config.json
 /config.json.broken
+/config.json.broken.*
+/config.json.replaced.*
+/config.json.tmp
 /templates/picked/
 /templates/shared/
 /records/

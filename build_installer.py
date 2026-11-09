@@ -31,10 +31,10 @@ ISL = ROOT / "packaging" / "ChineseSimplified.isl"
 
 # 程序运行时生成的用户数据。绝不能进入安装清单：一旦被登记，覆盖升级会用
 # 包内默认配置覆盖用户设置（ignoreversion），卸载时还会被当作安装文件删掉。
-RUNTIME_DATA = (
-    "config.json", "config.json.broken", "config.json.tmp",
-    "templates", "records", "models",
-)
+# config.json 的备份 / 另存文件带时间戳，必须用通配符扫，不能只列固定名字。
+RUNTIME_DATA = ("templates", "records", "models")
+CONFIG_PATTERNS = ("config.json", "config.json.*")
+COMPLETE_MARKER = "_complete"
 
 
 def read_version() -> str:
@@ -54,14 +54,20 @@ def ensure_utf8_bom() -> None:
             print(f"已为 {path.name} 补上 UTF-8 BOM")
 
 
-def latest_staging_app() -> Path:
-    """找到最近一次构建出的程序目录，供 --skip-exe 复用。"""
+def latest_staging_app():
+    """找到最近一次**完整**构建出的程序目录，供 --skip-exe 复用。
+
+    PyInstaller 生成 exe 后、复制 _internal 中途失败会留下「有 exe 但缺文件」
+    的半残目录；以前按 mtime 选最新会把这种目录打进安装包。现在只认带
+    _complete 标记的目录。
+    """
     candidates = [
         p for p in ROOT.glob("dist/staging_*/FunctionMouse")
         if (p / "FunctionMouse.exe").is_file()
+        and (p.parent / COMPLETE_MARKER).is_file()
     ]
     candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    return candidates[0] if candidates else DIST_APP
+    return candidates[0] if candidates else None
 
 
 def find_iscc() -> str:
@@ -107,6 +113,13 @@ def build_exe() -> Path:
     exe = app_dir / "FunctionMouse.exe"
     if not exe.is_file():
         raise RuntimeError(f"打包结束但没有找到 {exe}")
+    # 只有完整走完 PyInstaller 的流程才允许被 --skip-exe 复用
+    (stage / COMPLETE_MARKER).write_text(
+        f"complete {time.strftime('%Y-%m-%d %H:%M:%S')}\n", encoding="utf-8")
+    others = [p for p in (ROOT / "dist").glob("staging_*") if p != stage]
+    if others:
+        print(f"提示: dist/ 下还有 {len(others)} 个历史暂存目录，确认无用后可手动清理",
+              flush=True)
     print(f"程序目录: {app_dir}")
     return app_dir
 
@@ -120,8 +133,11 @@ def sanitize_app_dir(app_dir: Path) -> None:
     """
     park = app_dir.parent / "_runtime_leftovers"
     moved = []
-    for name in RUNTIME_DATA:
-        src = app_dir / name
+    targets = [app_dir / name for name in RUNTIME_DATA]
+    for pattern in CONFIG_PATTERNS:
+        targets.extend(app_dir.glob(pattern))
+    for src in sorted(set(targets)):
+        name = src.name
         if not src.exists():
             continue
         stamp = time.strftime("%H%M%S")
@@ -147,6 +163,14 @@ def build_setup(version: str, iscc: str, app_dir: Path) -> Path:
     ensure_utf8_bom()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     name = f"FunctionMouse-Setup-v{version}"
+    # 编译失败时不能让上次同名安装包留在输出目录里冒充新产物
+    old_setup = OUT_DIR / f"{name}.exe"
+    if old_setup.exists():
+        try:
+            old_setup.unlink()
+            print("已移除上次同名安装包，避免编译失败时留下过期产物", flush=True)
+        except OSError as exc:
+            raise RuntimeError(f"无法移除旧安装包 {old_setup}: {exc}") from exc
     cmd = [
         iscc,
         f"/dMyAppVersion={version}",
@@ -189,9 +213,10 @@ def main() -> int:
 
     if args.skip_exe:
         app_dir = latest_staging_app()
-        if not (app_dir / "FunctionMouse.exe").is_file():
+        if app_dir is None or not (app_dir / "FunctionMouse.exe").is_file():
             raise RuntimeError(
-                "--skip-exe 但找不到可复用的程序目录，请先运行一次完整构建"
+                "--skip-exe 找不到带 _complete 标记的完整构建目录，"
+                "请先运行一次完整构建（不加 --skip-exe）"
             )
         print(f"复用已有程序目录: {app_dir}")
     else:

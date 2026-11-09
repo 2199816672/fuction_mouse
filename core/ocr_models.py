@@ -239,14 +239,26 @@ def model_search_dirs(extra_dirs: Optional[Iterable[os.PathLike]] = None):
     return result
 
 
-def _file_matches(path: Optional[Path], expected_size: int = 0) -> bool:
+def _file_matches(path: Optional[Path], expected_size: int = 0,
+                  expected_sha256: str = "") -> bool:
+    """复用已有模型前的检查。
+
+    只比文件大小不够：下载中断后被外部恢复、手工放错模型时，大小可能恰好
+    相同但内容是坏的，跳过下载会让 OCR 初始化失败或输出乱码。下载路径会
+    额外传 SHA256；界面上的「是否已安装」检测为避免每次算 100MB+ 哈希，
+    仍只查存在性与大小。
+    """
     if path is None:
         return False
     try:
         if not path.is_file() or path.stat().st_size <= 0:
             return False
-        return expected_size <= 0 or path.stat().st_size == int(expected_size)
-    except OSError:
+        if expected_size > 0 and path.stat().st_size != int(expected_size):
+            return False
+        if expected_sha256 and _sha256(path).lower() != str(expected_sha256).lower():
+            return False
+        return True
+    except (OSError, ValueError):
         return False
 
 
@@ -506,7 +518,7 @@ def download_preset(
             if stop_event is not None and stop_event.is_set():
                 raise DownloadCancelled("下载已取消")
             dest = folder / filename
-            if _file_matches(dest, size):
+            if _file_matches(dest, size, sha):
                 overall += size
                 if progress is not None:
                     progress(overall, total, f"{filename} 已存在")

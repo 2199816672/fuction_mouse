@@ -54,7 +54,21 @@ def main():
     else:
         window.show()
 
-    sys.exit(app.exec())
+    ret = app.exec()
+
+    # 应用内升级：必须等 GUI 事件循环完全退出后再启动安装包，否则 Inno Setup
+    # 的 CloseApplications 会和仍在运行的旧进程抢文件。installer.iss 检测
+    # /RESTARTAPP=1，静默安装完成后会自动拉起新版本。
+    try:
+        from core.updater import consume_pending_install, launch_installer
+        pending = consume_pending_install()
+        if pending:
+            # 开机自启时是 --minimized 托盘运行，升级重启后要保持同样的启动方式
+            launch_installer(pending, restart=True, minimized=start_minimized)
+    except Exception as exc:
+        print(f"启动升级安装包失败: {exc}", file=sys.stderr)
+
+    sys.exit(ret)
 
 
 if __name__ == "__main__":

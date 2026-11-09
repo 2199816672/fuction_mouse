@@ -460,8 +460,12 @@ class KeyboardEmulator:
             logging.error(f"键盘模拟异常: {exc}")
             self._log(f"键盘模拟异常: {exc}")
         finally:
+            # 释放物理按键必须无条件做：stop() 会递增 run_id 让下面的收尾跳过，
+            # 但 join 超时时工作线程可能在 stop() 释放之后才完成一次按下，
+            # 把释放一并跳过会让某个键永久卡住。_release_pressed() 是幂等的
+            # （按 _pressed_keys 集合操作），最多给新任务多发一次无副作用的 keyup。
+            self._release_pressed()
             if run_id is None or run_id == self._run_id:
-                self._release_pressed()
                 self._held_down.clear()
                 self._state = KeyboardState.IDLE
                 self._notify_state()

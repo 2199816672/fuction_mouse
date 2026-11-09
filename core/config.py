@@ -1,12 +1,14 @@
 import json
 import logging
 import os
+import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 from dataclasses import dataclass, field, asdict
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 
 
 def _is_writable(directory: Path) -> bool:
@@ -44,22 +46,43 @@ def _user_data_root() -> Path:
     return Path(tempfile.gettempdir()) / "FunctionMouse"
 
 
+def _migrate_legacy_data(exe_dir: Path, target: Path) -> None:
+    """数据目录回退时，把旧版本留在 exe 同目录的用户数据带过去。
+
+    只在目标目录还没有 config.json 时执行一次（之后以目标目录为准），
+    避免每次启动都复制。models 可能有几百 MB，不自动搬，交给用户按需重新下载。
+    """
+    if exe_dir == target or (target / "config.json").exists():
+        return
+    if not (exe_dir / "config.json").is_file():
+        return
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(exe_dir / "config.json", target / "config.json")
+        for name in ("templates", "records"):
+            src = exe_dir / name
+            if src.is_dir():
+                shutil.copytree(src, target / name, dirs_exist_ok=True)
+        logging.info(f"已从只读程序目录迁移用户数据到: {target}")
+    except OSError as exc:
+        logging.warning(f"迁移用户数据失败，将使用新目录: {exc}")
+
+
 def _app_root() -> Path:
     """可写的程序数据目录。
 
     PyInstaller 打包后 ``__file__`` 指向临时解压目录，配置 / 模板 / 录像必须
     放在 exe 同目录才能持久化；源码运行时仍然是项目根目录。安装版若被装到
-    只读目录（Program Files 等），自动改写到 %LOCALAPPDATA%\\FunctionMouse。
+    只读目录（Program Files 等），自动改写到 %LOCALAPPDATA%\\FunctionMouse，
+    并把旧数据迁过去，避免升级后配置「凭空消失」。
     """
     if getattr(sys, "frozen", False):
         exe_dir = Path(sys.executable).resolve().parent
         if _is_writable(exe_dir):
             return exe_dir
         fallback = _user_data_root()
-        logging.warning(
-            f"程序目录不可写，用户数据已改存到: {fallback}"
-            f"（原目录 {exe_dir} 下的配置/模板/录像不会自动迁移）"
-        )
+        _migrate_legacy_data(exe_dir, fallback)
+        logging.warning(f"程序目录不可写，用户数据已改存到: {fallback}")
         return fallback
     return Path(__file__).resolve().parent.parent
 
@@ -175,13 +198,15 @@ class Config:
         if isinstance(default, list):
             if not isinstance(value, list):
                 return list(default)
-            # 识别任务的元素必须是字典，否则 normalize_task 会产生怪异行为
-            if default == [] and any(not isinstance(item, dict) for item in value):
-                return list(default)
+            # match_tasks 里混入一个 null / 字符串时逐条过滤即可，不能因为
+            # 一条坏数据把用户全部识别任务丢掉（随后一次 save 就永久清空）。
+            if default == []:
+                return [item for item in value if isinstance(item, dict)]
             return value
         return value
 
     def load(self):
+        self._load_failed = False
         if not CONFIG_PATH.exists():
             return
         try:
@@ -190,14 +215,18 @@ class Config:
             if not isinstance(raw, dict):
                 raise ValueError("配置根节点不是对象")
         except Exception as e:
-            # 配置损坏时先备份，避免下一次保存把用户的真实配置直接覆盖掉
-            logging.warning(f"配置文件无法读取，已备份并使用默认值: {e}")
+            # 配置损坏时做一份带时间戳的备份，并保留原文件：既不会覆盖以前的
+            # 备份，也不会因为「目录里突然没有 config.json」而让一次自动保存
+            # 把默认配置固化。第一次真正写盘时会把原件另存（见 _write）。
+            self._load_failed = True
+            logging.warning(f"配置文件无法读取，本次使用默认配置: {e}")
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            backup = CONFIG_PATH.with_name(f"config.json.broken.{stamp}")
             try:
-                backup = CONFIG_PATH.with_suffix(CONFIG_PATH.suffix + ".broken")
-                os.replace(CONFIG_PATH, backup)
+                shutil.copy2(CONFIG_PATH, backup)
                 logging.warning(f"损坏的配置已备份到: {backup}")
-            except OSError:
-                pass
+            except OSError as exc:
+                logging.warning(f"无法备份损坏的配置: {exc}")
             self._data = AppConfig()
             return
 
@@ -219,8 +248,23 @@ class Config:
     def save(self):
         return self._write(asdict(self._data))
 
-    @staticmethod
-    def _write(payload) -> bool:
+    def _guard_broken_config(self) -> None:
+        """本次启动读到损坏配置时，写盘前先把原件另存，避免不可逆覆盖。"""
+        if not getattr(self, "_load_failed", False):
+            return
+        self._load_failed = False
+        if not CONFIG_PATH.exists():
+            return
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        target = CONFIG_PATH.with_name(f"config.json.replaced.{stamp}")
+        try:
+            os.replace(CONFIG_PATH, target)
+            logging.warning(f"损坏的配置原件已另存到: {target}")
+        except OSError as exc:
+            logging.warning(f"无法另存损坏的配置原件: {exc}")
+
+    def _write(self, payload) -> bool:
+        self._guard_broken_config()
         # 先写临时文件再替换，避免写到一半崩溃导致配置损坏。
         # 磁盘只读/被杀软锁定等情况下只记录日志，不能因为保存失败让界面操作崩溃。
         tmp_path = CONFIG_PATH.with_suffix(CONFIG_PATH.suffix + ".tmp")

@@ -163,7 +163,7 @@ class SettingsPage(QWidget):
         self._add_switch_row(gc, "auto_start_boot", "开机自启动",
                              "系统启动时自动运行 Function Mouse（写入注册表）")
         self._add_switch_row(gc, "auto_check_update", "自动检测更新",
-                             "启动时自动检查是否有新版本")
+                             "启动时自动检查新版本；私有仓库需本机已登录 GitHub CLI 或设置 GITHUB_TOKEN")
 
         ocr_card = self._build_ocr_card()
 
@@ -1003,3 +1003,20 @@ class SettingsPage(QWidget):
 
     def set_version(self, ver):
         self.version_label.setText(f"v{ver}")
+
+    def set_update_hint(self, version):
+        """自动检查发现新版后，给「检查更新」留一个不会 15 秒消失的入口。"""
+        self._update_hint_version = str(version or "")
+        if self._update_hint_version:
+            self.update_btn.setText(f"  发现新版 v{self._update_hint_version}")
+            self.update_btn.setStyleSheet(button_stylesheet("success"))
+        else:
+            self.clear_update_hint()
+
+    def has_update_hint(self):
+        return bool(getattr(self, "_update_hint_version", ""))
+
+    def clear_update_hint(self):
+        self._update_hint_version = ""
+        self.update_btn.setText("  检查更新")
+        self.update_btn.setStyleSheet(button_stylesheet("accent"))

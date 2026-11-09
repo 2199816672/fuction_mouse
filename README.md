@@ -1,4 +1,4 @@
-# Function Mouse v1.2.0
+# Function Mouse v1.3.0
 
 多功能鼠标自动化工具，基于 Python + PySide6 + Fluent Widgets 构建。
 
@@ -90,6 +90,14 @@ models/ocr/custom_*/       # 通过“导入本地模型”复制进来的模型
 
 ## 更新日志
 
+### v1.3.0
+- **应用内一键升级做完整**：检查更新 → 下载（可取消、带百分比进度）→ SHA256 校验 → 退出后静默安装 → 自动重启。适配私有仓库的本机 GitHub 凭据与带认证的资产端点，升级后保持原来的「最小化到托盘」启动方式
+- **修复下载可能被当成完整包**：核对 Content-Length 与发布信息里的资产大小，SHA256 校验移到原子替换**之前**，坏包永远不会进入待安装路径；每次下载用唯一临时文件名，取消后旧线程不会写坏新一次下载
+- **修复升级退出链路**：`_quit()` 现在保证一定结束事件循环（清理任一步失败也不会留下「已排队但没退出」的误触发）；安装包启动前额外等待旧进程释放文件；自动检查定时器可停止；升级对话框与下载统一防重复
+- **修复数据丢失**：开始新录制 / 清空录像前弹确认，空录像不再覆盖已有文件；`config.json` 里混入一条坏识别任务不再清空全部任务；配置损坏时备份带时间戳且保留原件，写盘前再另存一次；只读安装目录回退时自动迁移旧配置与模板
+- 修复 `int(inf)` 让整份录像加载失败、键盘模拟停止时可能卡住按键、录制快速启停残留全局钩子、`-beta` 版本号被误判为新版、GitHub 匿名限流被误报成「凭据无效」等问题
+- 构建加固：只复用带完整标记的暂存目录、编译失败不留下旧安装包、配置备份文件用通配符排除；回归测试扩充到 124 项断言
+
 ### v1.2.0
 - **新增一键安装程序**：`FunctionMouse-Setup-v1.2.0.exe`，双击安装、自动创建开始菜单与可选桌面快捷方式；相同 AppId 覆盖升级会保留配置、模板和录像，卸载时自动清理开机自启项
 - **界面重做**：统一深色设计系统（分层配色、渐变卡片、胶囊徽标、固定底部操作栏），左侧导航展开显示图标+文字；修复统计卡彩色竖线穿透文字、页头徽标消失、主按钮被挤出首屏、识图页横向裁切等问题
@@ -127,23 +135,34 @@ models/ocr/custom_*/       # 通过“导入本地模型”复制进来的模型
 
 ### 方式一：一键安装版（推荐）
 
-1. 在 [Releases](https://github.com/2199816672/fuction_mouse/releases) 下载 `FunctionMouse-Setup-v1.2.0.exe`
+1. 在 [Releases](https://github.com/2199816672/fuction_mouse/releases) 下载 `FunctionMouse-Setup-v1.3.0.exe`
 2. 双击运行，按向导下一步即可；默认装到 `%LOCALAPPDATA%\Programs\FunctionMouse`，**不需要管理员权限**
 3. 开始菜单会出现「Function Mouse」，可在向导中勾选创建桌面快捷方式
 
 升级与卸载：
 
 - **升级**：直接运行新版本安装包即可，会自动识别已安装版本并覆盖，沿用原安装目录；**配置、快捷键、识别任务、模板和录像都会保留**（安装程序会自动关闭正在运行的旧版本）。不需要先卸载，也不会装出第二份
-- **检查更新**：设置页的「检查更新」和启动时的自动检查只会**提示**新版本并给出 Releases 地址，不会自动下载或安装；需手动下载新安装包后双击运行
-- **卸载**：Windows 设置 → 应用 → 安装的应用 → Function Mouse；卸载会清掉开机自启项，但**保留用户数据目录**，重装后可继续使用
-- 静默安装（批量部署）：`FunctionMouse-Setup-v1.2.0.exe /VERYSILENT /NORESTART`
+- **应用内一键升级**：设置页点「检查更新」，或启动时自动检查发现新版本后点提示条上的「立即升级」→ 程序自动下载安装包、校验 SHA256 → 确认后退出并静默安装 → 装完自动重启新版本。下载可随时取消，已下载且校验通过的包会复用，不会重复下载 100+ MB。提示条 15 秒后会消失，但设置页按钮会一直显示「发现新版 vX」作为入口，点「稍后」后才恢复为「检查更新」
+- **校验值缺失时**：若 Release 资产既没有 `digest`、发布说明里也没写 SHA256，程序会明确提示「已跳过校验」，并且**不复用**上次下载的包（没有校验值无法确认缓存是否完整），每次升级都会重新下载
 
-> 程序数据（`config.json`、`templates`、`records`、`models`）保存在安装目录；若装到 `C:\Program Files` 等只读位置，会自动改存到 `%LOCALAPPDATA%\FunctionMouse`。
+### 关于私有仓库与检查更新
+
+当前 GitHub 仓库是**私有**的，匿名访问 API 与 Release 下载都会返回 404。因此应用内升级只在**已配置本机 GitHub 凭据的电脑**上可用，凭据按以下顺序自动读取（只在内存中使用，不写日志、不写配置文件）：
+
+1. 环境变量 `GITHUB_TOKEN` / `GH_TOKEN` / `GITHUB_ACCESS_TOKEN`
+2. 已登录的 GitHub CLI（`gh auth login`，程序会调用 `gh auth token`）
+3. 旧版 gh 的 `hosts.yml` 里的 `oauth_token`
+
+带凭据时下载走 `releases/assets/<id>` API 端点（自动剥离跨主机重定向后的认证头）。**没有凭据的电脑**启动时自动检查会静默跳过，手动点「检查更新」会明确提示需要配置凭据。也正因仓库私有，分发给他人的 exe 无法自动升级——如需公开分发，请改用公开仓库或另外搭建公开发布渠道。
+- **卸载**：Windows 设置 → 应用 → 安装的应用 → Function Mouse；卸载会清掉开机自启项，但**保留用户数据目录**，重装后可继续使用
+- 静默安装（批量部署）：`FunctionMouse-Setup-v1.3.0.exe /VERYSILENT /NORESTART`
+
+> 程序数据（`config.json`、`templates`、`records`、`models`）保存在安装目录；若装到 `C:\Program Files` 等只读位置，会自动改存到 `%LOCALAPPDATA%\FunctionMouse`，并尝试把原目录的配置与模板迁移过去。
 > 首次启动可能需要几秒；如果 Windows 提示「已保护你的电脑」，点「更多信息 → 仍要运行」。
 
 ### 方式二：免安装便携版
 
-下载 `FunctionMouse-v1.2.0-win64.zip`，解压到任意目录后双击 `FunctionMouse.exe`。**请先解压**，`_internal` 文件夹必须与 exe 放在一起；配置、模板和录像保存在 exe 同目录。
+下载 `FunctionMouse-v1.3.0-win64.zip`，解压到任意目录后双击 `FunctionMouse.exe`。**请先解压**，`_internal` 文件夹必须与 exe 放在一起；配置、模板和录像保存在 exe 同目录。
 
 > 从便携版切换到安装版时，如需保留旧数据，把原目录的 `config.json`、`templates\`、`records\` 复制到安装目录即可。
 
@@ -161,23 +180,25 @@ build_installer.bat            # 一键安装程序（推荐，需要 Inno Setup
 build_exe.bat                  # 仅生成免安装目录
 ```
 
-`build_installer.bat` 先用 PyInstaller 生成独立暂存目录，再用 Inno Setup 编译出 `dist\installer\FunctionMouse-Setup-v1.2.0.exe`。Inno Setup 6 可用 `winget install --id JRSoftware.InnoSetup -e` 安装。版本号只写在 `core/config.py`，构建脚本会自动注入安装脚本。
+`build_installer.bat` 先用 PyInstaller 生成独立暂存目录，再用 Inno Setup 编译出 `dist\installer\FunctionMouse-Setup-v1.3.0.exe`。Inno Setup 6 可用 `winget install --id JRSoftware.InnoSetup -e` 安装。版本号只写在 `core/config.py`，构建脚本会自动注入安装脚本。
+
+> 每次完整构建会在暂存目录写 `_complete` 标记；`--skip-exe` 只复用带该标记的完整目录，避免把「有 exe 但缺文件」的失败构建打进安装包。
 
 > 构建时会自动把源目录里运行时产生的 `config.json` / `templates` / `records` / `models` 移出打包清单，安装脚本也用 `Excludes` 二次兜底。**这些文件绝不能进安装清单**，否则覆盖升级会用默认配置覆盖用户设置，卸载时还会被当作安装文件删除。
 
 ```bash
 python build_installer.py --portable     # 同时生成免安装 zip
-python build_installer.py --skip-exe     # 复用已有程序目录，只重新编译安装包
+python build_installer.py --skip-exe     # 复用最近一次完整构建，只重新编译安装包
 ```
 
 ## 测试
 
 ```bash
 python tests/test_live_functional.py        # 真实 Win32 环境功能测试（24 项）
-python tests/test_regression_v120.py        # v1.2.0 缺陷回归（27 项，无输入副作用）
+python tests/test_regression_v120.py        # v1.2.0 / v1.3.0 缺陷回归（124 项，无输入副作用）
 ```
 
-`test_live_functional.py` 使用临时配置目录，不会修改 `config.json`，覆盖窗口截图、后台点击（含双击 / 长按 / 子窗口）、单实例锁等真实 Win32 调用。`test_regression_v120.py` 用桩替换所有模拟输入，验证状态机、配置容错、回放与 GUI 冒烟，全程不会移动鼠标或按键。
+`test_live_functional.py` 使用临时配置目录，不会修改 `config.json`，覆盖窗口截图、后台点击（含双击 / 长按 / 子窗口）、单实例锁等真实 Win32 调用。`test_regression_v120.py` 用桩替换所有模拟输入，验证状态机、配置容错、录像数据保护、升级下载完整性（截断 / 哈希 / 分块进度 / 取消）、私有仓库凭据、安装包与构建脚本防护以及 GUI 冒烟，全程不会移动鼠标或按键。
 
 ## 依赖
 
@@ -218,7 +239,8 @@ mouse_auto/
 │  ├── ocr_models.py      # OCR 模型检测 / 下载 / 导入
 │  ├── recorder.py        # 录制回放
 │  ├── keyboard_emulator.py  # 键盘模拟
-│  └── config.py          # 配置管理 / 版本号 / 数据目录
+│  ├── config.py          # 配置管理 / 版本号 / 数据目录
+│  └── updater.py         # 检查更新 / 下载校验 / 升级队列
 ├ gui/
 │  ├── main_window.py     # 主窗口
 │  ├── clicker_page.py    # 连点器页面
@@ -227,7 +249,8 @@ mouse_auto/
 │  ├── keyboard_page.py   # 键盘模拟页面
 │  ├── settings_page.py   # 设置页面
 │  ├── widgets.py         # 自绘控件
-│  └── theme.py           # 深色设计系统 / 全局 QSS
+│  ├── theme.py           # 深色设计系统 / 全局 QSS
+│  └── update_dialog.py   # 发现新版 / 下载进度对话框
 ├ assets/
 │  ├── icons.png          # 应用图标
 │  ├── icons.ico          # exe 图标

@@ -1,11 +1,13 @@
-Function Mouse v1.2.0 使用说明
+Function Mouse v1.3.0 使用说明
 ================================
 
 【安装版】
-1. 双击 FunctionMouse-Setup-v1.2.0.exe 按向导安装，从开始菜单启动。
+1. 双击 FunctionMouse-Setup-v1.3.0.exe 按向导安装，从开始菜单启动。
 2. 升级时直接运行新版安装包即可，配置、快捷键、模板和录像会自动保留。
-3. 默认安装目录：%LOCALAPPDATA%\Programs\FunctionMouse（无需管理员权限）。
-4. 卸载请走「Windows 设置 → 应用 → 安装的应用」，用户数据会保留。
+3. 也可以走应用内升级：设置页「检查更新」→ 发现新版后点「立即升级」，
+   程序会自动下载、校验并完成静默安装，装完自动重启。
+4. 默认安装目录：%LOCALAPPDATA%\Programs\FunctionMouse（无需管理员权限）。
+5. 卸载请走「Windows 设置 → 应用 → 安装的应用」，用户数据会保留。
 
 【免安装版】
 1. 解压整个文件夹到任意目录（_internal 文件夹必须与 exe 一起保留）。
@@ -13,7 +15,9 @@ Function Mouse v1.2.0 使用说明
 
 【通用】
 - config.json、templates、records、models 会自动生成在程序目录；
-  若该目录只读，则改存到 %LOCALAPPDATA%\FunctionMouse。
+  若该目录只读，则改存到 %LOCALAPPDATA%\FunctionMouse，并尝试迁移旧配置。
+- 应用内检查更新需要本机已登录 GitHub CLI 或设置 GITHUB_TOKEN
+  （仓库为私有）。没有凭据时请到发布页手动下载新版安装包。
 - 文字识别（OCR）模型未内置。首次使用文字识别时，按提示到
   「设置 → 文字识别模型（OCR）」下载推荐模型，或导入本地 ONNX 模型。
 - 开机自启、全局快捷键、关闭时最小化到托盘均可在「设置」中修改。

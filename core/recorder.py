@@ -213,7 +213,9 @@ def _parse_event(raw):
     try:
         x = int(raw.get("x", 0))
         y = int(raw.get("y", 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # json.load 会把 Infinity / 1e400 解析成 inf，int(inf) 抛的是
+        # OverflowError；漏掉它会让整份录像加载失败，而不是只跳过这一条。
         x, y = 0, 0
     return InputEvent(
         event_type=event_type,
@@ -315,11 +317,18 @@ class Recorder:
         if self._on_state_change:
             self._on_state_change(self._state)
 
-    def start_record(self, mode="both"):
+    def start_record(self, mode="both", overwrite=False):
+        """开始录制。内存中已有录像时必须由调用方先确认，避免静默清空。
+
+        返回 False 表示被拒绝（已有数据且未授权覆盖），调用方应保持界面原状。
+        """
         if self._state == RecordState.RECORDING:
-            return
+            return True
         if self._state in (RecordState.PLAYING, RecordState.PAUSED):
             self.stop_play()
+        if self._events and not overwrite:
+            self._log("已有录像，开始新录制前请先确认清空（或先保存录制）")
+            return False
         self._record_mode = mode if mode in ("both", "mouse", "keyboard") else "both"
         self._events.clear()
         self._revision += 1
@@ -336,6 +345,7 @@ class Recorder:
             target=self._record_run, args=(record_id,), daemon=True
         )
         self._thread.start()
+        return True
 
     def stop(self):
         self.stop_record()
@@ -346,6 +356,15 @@ class Recorder:
             return
         self._stop_event.set()
         self._record_id += 1
+        # 等钩子线程真正退出再允许下一次开始录制，否则快速连按会残留
+        # 两套 pynput 全局监听器，事件被重复记录或吞掉。
+        thread = self._thread
+        if (
+            thread is not None
+            and thread.is_alive()
+            and thread is not threading.current_thread()
+        ):
+            thread.join(0.6)
         self._state = RecordState.IDLE
         self._notify_state()
         self._log(f"录制结束 | 共 {self.operation_count} 个事件")
@@ -684,6 +703,12 @@ class Recorder:
                 for listener in (ml, kl):
                     try:
                         listener.stop()
+                    except Exception:
+                        pass
+                    try:
+                        # pynput 的 Listener 是线程，stop() 之后等一下再放手，
+                        # 避免旧监听线程在下一轮录制开始后才真正退出。
+                        listener.join(0.3)
                     except Exception:
                         pass
         except ImportError:
