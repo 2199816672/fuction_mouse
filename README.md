@@ -133,7 +133,8 @@ models/ocr/custom_*/       # 通过“导入本地模型”复制进来的模型
 
 升级与卸载：
 
-- **升级**：直接运行新版本安装包即可，会自动识别已安装版本并覆盖；**配置、快捷键、识别任务、模板和录像都会保留**（安装程序会自动提示关闭正在运行的旧版本）
+- **升级**：直接运行新版本安装包即可，会自动识别已安装版本并覆盖，沿用原安装目录；**配置、快捷键、识别任务、模板和录像都会保留**（安装程序会自动关闭正在运行的旧版本）。不需要先卸载，也不会装出第二份
+- **检查更新**：设置页的「检查更新」和启动时的自动检查只会**提示**新版本并给出 Releases 地址，不会自动下载或安装；需手动下载新安装包后双击运行
 - **卸载**：Windows 设置 → 应用 → 安装的应用 → Function Mouse；卸载会清掉开机自启项，但**保留用户数据目录**，重装后可继续使用
 - 静默安装（批量部署）：`FunctionMouse-Setup-v1.2.0.exe /VERYSILENT /NORESTART`
 
@@ -160,7 +161,9 @@ build_installer.bat            # 一键安装程序（推荐，需要 Inno Setup
 build_exe.bat                  # 仅生成免安装目录
 ```
 
-`build_installer.bat` 先用 PyInstaller 生成 `dist\FunctionMouse`，再用 Inno Setup 编译出 `dist\installer\FunctionMouse-Setup-v1.2.0.exe`。Inno Setup 6 可用 `winget install --id JRSoftware.InnoSetup -e` 安装。版本号只写在 `core/config.py`，构建脚本会自动注入安装脚本。
+`build_installer.bat` 先用 PyInstaller 生成独立暂存目录，再用 Inno Setup 编译出 `dist\installer\FunctionMouse-Setup-v1.2.0.exe`。Inno Setup 6 可用 `winget install --id JRSoftware.InnoSetup -e` 安装。版本号只写在 `core/config.py`，构建脚本会自动注入安装脚本。
+
+> 构建时会自动把源目录里运行时产生的 `config.json` / `templates` / `records` / `models` 移出打包清单，安装脚本也用 `Excludes` 二次兜底。**这些文件绝不能进安装清单**，否则覆盖升级会用默认配置覆盖用户设置，卸载时还会被当作安装文件删除。
 
 ```bash
 python build_installer.py --portable     # 同时生成免安装 zip

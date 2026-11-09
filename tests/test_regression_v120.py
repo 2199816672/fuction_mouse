@@ -211,9 +211,37 @@ def test_gui_smoke():
         w._cursor_timer.stop()
 
 
+def test_installer_sanitize():
+    """打包源里的运行时数据必须被移出，否则覆盖升级会重置 / 删除用户配置。"""
+    import build_installer
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp) / "staging_test"
+        app = stage / "FunctionMouse"
+        app.mkdir(parents=True)
+        (app / "FunctionMouse.exe").write_bytes(b"EXE")
+        (app / "config.json").write_text('{"user": 1}', encoding="utf-8")
+        (app / "config.json.broken").write_text("{}", encoding="utf-8")
+        for folder in ("templates", "records", "models"):
+            (app / folder).mkdir()
+        (app / "templates" / "t.png").write_bytes(b"T")
+
+        build_installer.sanitize_app_dir(app)
+
+        check("清理后程序本体仍在", (app / "FunctionMouse.exe").is_file())
+        for name in ("config.json", "config.json.broken", "templates",
+                     "records", "models"):
+            check(f"运行时数据已移出打包源 {name}", not (app / name).exists())
+        parked = list((stage / "_runtime_leftovers").glob("*"))
+        check("被移出的数据可恢复", len(parked) == 5, f"{len(parked)} 项")
+        build_installer.sanitize_app_dir(app)
+        check("重复清理幂等", (app / "FunctionMouse.exe").is_file())
+
+
 def main():
     for fn in (test_version_and_coerce, test_readonly_install_dir, test_recorder,
-               test_clicker_hold, test_keyboard_stop, test_gui_smoke):
+               test_clicker_hold, test_keyboard_stop, test_installer_sanitize,
+               test_gui_smoke):
         try:
             fn()
         except Exception as exc:

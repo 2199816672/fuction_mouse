@@ -29,6 +29,13 @@ OUT_DIR = ROOT / "dist" / "installer"
 ISS = ROOT / "installer.iss"
 ISL = ROOT / "packaging" / "ChineseSimplified.isl"
 
+# 程序运行时生成的用户数据。绝不能进入安装清单：一旦被登记，覆盖升级会用
+# 包内默认配置覆盖用户设置（ignoreversion），卸载时还会被当作安装文件删掉。
+RUNTIME_DATA = (
+    "config.json", "config.json.broken", "config.json.tmp",
+    "templates", "records", "models",
+)
+
 
 def read_version() -> str:
     text = (ROOT / "core" / "config.py").read_text(encoding="utf-8")
@@ -104,7 +111,39 @@ def build_exe() -> Path:
     return app_dir
 
 
+def sanitize_app_dir(app_dir: Path) -> None:
+    """把源目录里残留的运行时数据挪到构建目录外，保证打包源是纯程序文件。
+
+    暂存目录可能被直接双击运行过（exe 会在同目录生成 config.json 和数据目录），
+    ``--skip-exe`` 复用它时若不清干净，安装包就会夹带默认配置。
+    用移动而不是删除，既保住数据，也避开受控环境下的批量删除限制。
+    """
+    park = app_dir.parent / "_runtime_leftovers"
+    moved = []
+    for name in RUNTIME_DATA:
+        src = app_dir / name
+        if not src.exists():
+            continue
+        stamp = time.strftime("%H%M%S")
+        dst = park / f"{stamp}_{name}"
+        suffix = 0
+        while dst.exists():
+            suffix += 1
+            dst = park / f"{stamp}_{suffix}_{name}"
+        try:
+            park.mkdir(exist_ok=True)
+            src.rename(dst)
+            moved.append(name)
+        except OSError as exc:
+            print(f"警告：无法移出 {name}: {exc}", flush=True)
+    if moved:
+        print(f"已从打包源移出运行时数据: {', '.join(moved)}", flush=True)
+    else:
+        print("打包源干净（无运行时数据）", flush=True)
+
+
 def build_setup(version: str, iscc: str, app_dir: Path) -> Path:
+    sanitize_app_dir(app_dir)
     ensure_utf8_bom()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     name = f"FunctionMouse-Setup-v{version}"

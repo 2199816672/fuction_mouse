@@ -68,9 +68,11 @@ Name: "chinesesimplified"; MessagesFile: "packaging\ChineseSimplified.isl"
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务:"; Flags: unchecked
 
 [Files]
-; 只打包干净构建出的免安装目录。运行时生成的 config.json / templates /
-; records / models 不在安装清单里，覆盖升级与卸载时都会保留用户数据。
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; 只打包程序本体。运行时生成的 config.json / templates / records / models
+; 绝不能进入安装清单：一旦被登记，覆盖升级会用包内默认配置覆盖用户设置
+; （ignoreversion），卸载时还会被当作安装文件删掉。
+; build_installer.py 会先把这些文件移出源目录；这里的 Excludes 是第二道保险。
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "config.json, config.json.*, templates\*, records\*, models\*"
 
 [Icons]
 Name: "{group}\Function Mouse"; Filename: "{app}\{#MyAppExe}"
