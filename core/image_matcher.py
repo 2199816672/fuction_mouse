@@ -1144,9 +1144,12 @@ class ImageMatcher:
             try:
                 import easyocr
 
-                self._log("正在初始化文字识别引擎（EasyOCR），首次使用可能较慢...")
+                self._log(
+                    "正在初始化文字识别引擎（EasyOCR）。已禁用自动下载模型，"
+                    "若本地没有 EasyOCR 模型会立即报错并提示。"
+                )
                 self._ocr_reader = easyocr.Reader(
-                    ["ch_sim", "en"], gpu=False, verbose=False, download_enabled=True
+                    ["ch_sim", "en"], gpu=False, verbose=False, download_enabled=False
                 )
                 self._ocr_backend = "easyocr"
                 self._ocr_reader_key = self._ocr_model_key
@@ -1155,8 +1158,9 @@ class ImageMatcher:
                 self._ocr_error = str(e)
                 self._notify_need_model(
                     "缺少文字识别引擎或模型，文字识别任务无法运行。"
-                    "请到“设置 → 文字识别模型（OCR）”检测并下载或导入模型，"
+                    "推荐使用 RapidOCR：请到“设置 → 文字识别模型（OCR）”检测并下载 / 导入模型；"
                     "或运行 pip install rapidocr onnxruntime。"
+                    "本程序不会在后台自动下载大型识别模型。"
                 )
                 self._log(f"文字识别初始化失败: {e}")
             return self._ocr_reader

@@ -2,20 +2,65 @@ import json
 import logging
 import os
 import sys
+import tempfile
 from pathlib import Path
 from dataclasses import dataclass, field, asdict
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
+
+
+def _is_writable(directory: Path) -> bool:
+    """Windows 的 os.access(W_OK) 不可靠，实际写一个探针文件才准确。
+
+    安装到 ``C:\\Program Files`` 等只读目录时，配置 / 模板 / 录像必须换到
+    用户目录，否则程序一启动就会因为 mkdir 抛 PermissionError 而退出。
+    """
+    try:
+        probe = directory / f".fm_write_test_{os.getpid()}"
+        with open(probe, "w", encoding="utf-8") as f:
+            f.write("ok")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _user_data_root() -> Path:
+    candidates = [
+        os.environ.get("LOCALAPPDATA"),
+        os.environ.get("APPDATA"),
+        tempfile.gettempdir(),
+    ]
+    for value in candidates:
+        if not value:
+            continue
+        path = Path(value) / "FunctionMouse"
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            if _is_writable(path):
+                return path
+        except OSError:
+            continue
+    return Path(tempfile.gettempdir()) / "FunctionMouse"
 
 
 def _app_root() -> Path:
-    """可写的程序目录。
+    """可写的程序数据目录。
 
     PyInstaller 打包后 ``__file__`` 指向临时解压目录，配置 / 模板 / 录像必须
-    放在 exe 同目录才能持久化；源码运行时仍然是项目根目录。
+    放在 exe 同目录才能持久化；源码运行时仍然是项目根目录。安装版若被装到
+    只读目录（Program Files 等），自动改写到 %LOCALAPPDATA%\\FunctionMouse。
     """
     if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
+        exe_dir = Path(sys.executable).resolve().parent
+        if _is_writable(exe_dir):
+            return exe_dir
+        fallback = _user_data_root()
+        logging.warning(
+            f"程序目录不可写，用户数据已改存到: {fallback}"
+            f"（原目录 {exe_dir} 下的配置/模板/录像不会自动迁移）"
+        )
+        return fallback
     return Path(__file__).resolve().parent.parent
 
 
@@ -44,9 +89,7 @@ class AppConfig:
     click_pos_x: int = 0
     click_pos_y: int = 0
     # 识图
-    match_threshold: float = 0.8
     match_interval_ms: int = 500
-    match_templates_dir: str = ""
     match_tasks: list = field(default_factory=list)
     match_loops: int = 0
     match_window_title: str = ""
@@ -85,8 +128,13 @@ class Config:
     def __init__(self):
         self._data = AppConfig()
         self.load()
-        TEMPLATES_DIR.mkdir(exist_ok=True)
-        RECORDS_DIR.mkdir(exist_ok=True)
+        # 磁盘只读 / 被安全软件锁定时不能让启动流程崩溃；
+        # save() 已有降级，这里同样只记录日志。
+        for directory in (TEMPLATES_DIR, RECORDS_DIR):
+            try:
+                directory.mkdir(parents=True, exist_ok=True)
+            except OSError as e:
+                logging.warning(f"无法创建数据目录 {directory}: {e}")
 
     @staticmethod
     def _coerce(value, default):
@@ -103,14 +151,15 @@ class Config:
                 return value.strip().lower() in ("1", "true", "yes", "on", "是")
             return bool(value)
         if isinstance(default, int):
-            # bool 是 int 的子类，JSON 里的 true 不能当作 1 混进数字字段
-            if isinstance(value, bool):
-                return int(value)
+            # bool 是 int 的子类，但 JSON 里的 true 不能变成 1（会让连点间隔变成
+            # 1ms 疯狂连点，或把次数限制变成 0 无限循环），非法类型直接回退默认值。
+            if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+                return default
             # 1e400 / inf 转 int 会抛 OverflowError，由调用方视为非法并保留默认值
             return int(value)
         if isinstance(default, float):
             if isinstance(value, bool):
-                return float(value)
+                return default
             result = float(value)
             # NaN / inf 写回 JSON 会变成非法字面量，直接回退默认值
             if result != result or result in (float("inf"), float("-inf")):
@@ -119,12 +168,17 @@ class Config:
         if isinstance(default, str):
             if isinstance(value, str):
                 return value
-            if isinstance(value, (dict, list)):
-                # 列表/字典塞进字符串字段只会污染窗口标题、快捷键等，回退默认值
+            # bool / 容器塞进字符串字段只会污染窗口标题、快捷键等，回退默认值
+            if isinstance(value, (bool, dict, list)):
                 return default
             return str(value)
         if isinstance(default, list):
-            return value if isinstance(value, list) else list(default)
+            if not isinstance(value, list):
+                return list(default)
+            # 识别任务的元素必须是字典，否则 normalize_task 会产生怪异行为
+            if default == [] and any(not isinstance(item, dict) for item in value):
+                return list(default)
+            return value
         return value
 
     def load(self):

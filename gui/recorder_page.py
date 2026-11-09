@@ -6,9 +6,9 @@ from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import (
     QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QListWidget, QListWidgetItem, QPushButton, QSpinBox, QSplitter,
-    QVBoxLayout, QWidget, QTextEdit,
+    QVBoxLayout, QWidget, QTextEdit, QScrollArea, QSizePolicy,
 )
-from gui.theme import Palette
+from gui.theme import Palette, button_stylesheet
 from gui.widgets import UnitSpinBox
 
 
@@ -39,7 +39,9 @@ class RecorderPage(QWidget):
         self._sync_buttons()
 
     def _build_ui(self):
-        root = QVBoxLayout(self)
+        inner = QWidget()
+        inner.setObjectName("pageInner")
+        root = QVBoxLayout(inner)
         root.setContentsMargins(24, 20, 24, 20)
         root.setSpacing(16)
 
@@ -57,7 +59,7 @@ class RecorderPage(QWidget):
         status_layout = QHBoxLayout()
         status_layout.setSpacing(6)
         self.status_dot = QLabel("●")
-        self.status_dot.setStyleSheet("color: #52525b; font-size: 12px;")
+        self.status_dot.setStyleSheet(f"QLabel {{ color: {Palette.STOPPED}; font-size: 12px; }}")
         self.status_label = QLabel("就绪")
         self.status_label.setObjectName("fieldLabel")
         status_layout.addWidget(self.status_dot)
@@ -71,9 +73,9 @@ class RecorderPage(QWidget):
 
         stats_row = QHBoxLayout()
         stats_row.setSpacing(12)
-        self._stat_records = self._make_stat_card(stats_row, "事件数量", "0", "#f59e0b")
-        self._stat_duration = self._make_stat_card(stats_row, "录制时长", "00:00", "#22c55e")
-        self._stat_replays = self._make_stat_card(stats_row, "回放次数", "0", "#3b82f6")
+        self._stat_records = self._make_stat_card(stats_row, "事件数量", "0", Palette.ORANGE)
+        self._stat_duration = self._make_stat_card(stats_row, "录制时长", "00:00", Palette.RUNNING)
+        self._stat_replays = self._make_stat_card(stats_row, "回放次数", "0", Palette.ACCENT)
         root.addLayout(stats_row)
 
         card = QFrame()
@@ -123,60 +125,65 @@ class RecorderPage(QWidget):
         cl.addLayout(row2)
         root.addWidget(card)
 
+        # 主操作固定在页面底部：录制/回放开关需要随时可点，不能被内容滚动挤走。
+        action_bar = QFrame()
+        action_bar.setObjectName("actionBar")
+        action_root = QVBoxLayout(action_bar)
+        action_root.setContentsMargins(20, 10, 20, 10)
+        action_root.setSpacing(8)
+
         btn_layout = QHBoxLayout()
         btn_layout.setSpacing(10)
         self.rec_btn = QPushButton("  ●  开始录制")
-        self.rec_btn.setProperty("kind", "accent")
+        self.rec_btn.setStyleSheet(button_stylesheet("accent"))
         self.rec_btn.setMinimumHeight(38)
         self.rec_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.rec_btn.clicked.connect(self.startRecord.emit)
         btn_layout.addWidget(self.rec_btn)
         self.stop_rec_btn = QPushButton("  ⏹  停止录制")
-        self.stop_rec_btn.setProperty("kind", "danger")
+        self.stop_rec_btn.setStyleSheet(button_stylesheet("danger"))
         self.stop_rec_btn.setMinimumHeight(38)
         self.stop_rec_btn.setEnabled(False)
         self.stop_rec_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stop_rec_btn.clicked.connect(self.stopRecord.emit)
         btn_layout.addWidget(self.stop_rec_btn)
-        root.addLayout(btn_layout)
-
-        btn_layout2 = QHBoxLayout()
-        btn_layout2.setSpacing(10)
         self.play_btn = QPushButton("  ▶  开始回放")
-        self.play_btn.setProperty("kind", "success")
+        self.play_btn.setStyleSheet(button_stylesheet("success"))
         self.play_btn.setMinimumHeight(38)
         self.play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.play_btn.clicked.connect(self._on_play_clicked)
-        btn_layout2.addWidget(self.play_btn)
+        btn_layout.addWidget(self.play_btn)
         self.stop_play_btn = QPushButton("  ⏹  停止回放")
-        self.stop_play_btn.setProperty("kind", "danger")
+        self.stop_play_btn.setStyleSheet(button_stylesheet("danger"))
         self.stop_play_btn.setMinimumHeight(38)
         self.stop_play_btn.setEnabled(False)
         self.stop_play_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stop_play_btn.clicked.connect(self.stopPlay.emit)
-        btn_layout2.addWidget(self.stop_play_btn)
-        root.addLayout(btn_layout2)
+        btn_layout.addWidget(self.stop_play_btn)
+        action_root.addLayout(btn_layout)
 
         btn_layout3 = QHBoxLayout()
         btn_layout3.setSpacing(10)
         self.save_btn = QPushButton("  保存录制")
-        self.save_btn.setMinimumHeight(34)
+        self.save_btn.setStyleSheet(button_stylesheet("ghost"))
+        self.save_btn.setMinimumHeight(32)
         self.save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.save_btn.clicked.connect(self.saveRecord.emit)
         btn_layout3.addWidget(self.save_btn)
         self.load_btn = QPushButton("  加载录制")
-        self.load_btn.setMinimumHeight(34)
+        self.load_btn.setStyleSheet(button_stylesheet("ghost"))
+        self.load_btn.setMinimumHeight(32)
         self.load_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.load_btn.clicked.connect(self.loadRecord.emit)
         btn_layout3.addWidget(self.load_btn)
         self.clear_btn = QPushButton("  清空录制")
-        self.clear_btn.setProperty("kind", "danger")
-        self.clear_btn.setMinimumHeight(34)
+        self.clear_btn.setStyleSheet(button_stylesheet("ghost"))
+        self.clear_btn.setMinimumHeight(32)
         self.clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clear_btn.clicked.connect(self.clearRecord.emit)
         btn_layout3.addWidget(self.clear_btn)
         btn_layout3.addStretch(1)
-        root.addLayout(btn_layout3)
+        action_root.addLayout(btn_layout3)
 
         # ── 事件列表（双击可修改点击 / 滚动 / 移动位置） ──
         event_card = QFrame()
@@ -195,7 +202,7 @@ class RecorderPage(QWidget):
         event_header.addWidget(self.event_summary)
         event_header.addStretch(1)
         self.edit_event_btn = QPushButton("编辑事件")
-        self.edit_event_btn.setProperty("kind", "ghost")
+        self.edit_event_btn.setStyleSheet(button_stylesheet("ghost"))
         self.edit_event_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.edit_event_btn.setToolTip("修改选中操作的位置 / 按键（也可双击列表项）")
         self.edit_event_btn.clicked.connect(lambda: self._edit_selected_operation())
@@ -203,14 +210,14 @@ class RecorderPage(QWidget):
         event_header.addWidget(self.edit_event_btn)
 
         self.add_event_btn = QPushButton("新增操作")
-        self.add_event_btn.setProperty("kind", "ghost")
+        self.add_event_btn.setStyleSheet(button_stylesheet("ghost"))
         self.add_event_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.add_event_btn.setToolTip("手动添加一次点击 / 移动 / 按键 / 滚动")
         self.add_event_btn.clicked.connect(self._add_operation_dialog)
         event_header.addWidget(self.add_event_btn)
 
         self.remove_event_btn = QPushButton("删除")
-        self.remove_event_btn.setProperty("kind", "danger")
+        self.remove_event_btn.setStyleSheet(button_stylesheet("danger"))
         self.remove_event_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.remove_event_btn.setToolTip("删除选中的操作")
         self.remove_event_btn.clicked.connect(self._remove_selected_operation)
@@ -247,6 +254,18 @@ class RecorderPage(QWidget):
         splitter.setStretchFactor(1, 1)
         root.addWidget(splitter, 1)
 
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setWidget(inner)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(scroll, 1)
+        outer.addWidget(action_bar)
+
     @staticmethod
     def _section(text):
         lbl = QLabel(text)
@@ -256,19 +275,22 @@ class RecorderPage(QWidget):
     def _make_stat_card(self, parent, title, value, color):
         card = QFrame()
         card.setObjectName("statCard")
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        card.setStyleSheet(f"QFrame#statCard {{ border-left: 3px solid {color}; }}")
         layout = QVBoxLayout(card)
         layout.setSpacing(4)
+        layout.setContentsMargins(14, 12, 14, 12)
         t = QLabel(title)
         t.setObjectName("statTitle")
         layout.addWidget(t)
         v = QLabel(value)
         v.setObjectName("statValue")
-        v.setStyleSheet(f"color: {color};")
+        v.setStyleSheet(f"QLabel {{ color: {color}; }}")
         layout.addWidget(v)
         parent.addWidget(card)
         return v
 
-    def set_status(self, text, color="#52525b"):
+    def set_status(self, text, color=Palette.STOPPED):
         self.status_label.setText(text)
         self.status_dot.setStyleSheet(f"color: {color}; font-size: 12px;")
 
@@ -281,13 +303,13 @@ class RecorderPage(QWidget):
         self._paused = bool(paused)
         if paused:
             self.play_btn.setText("  ▶  继续回放")
-            self.play_btn.setProperty("kind", "accent")
+            self.play_btn.setStyleSheet(button_stylesheet("accent"))
         elif self._playing:
             self.play_btn.setText("  ⏸  暂停回放")
-            self.play_btn.setProperty("kind", "warning")
+            self.play_btn.setStyleSheet(button_stylesheet("warning"))
         else:
             self.play_btn.setText("  ▶  开始回放")
-            self.play_btn.setProperty("kind", "success")
+            self.play_btn.setStyleSheet(button_stylesheet("success"))
         self.play_btn.style().unpolish(self.play_btn)
         self.play_btn.style().polish(self.play_btn)
         self._sync_buttons()
@@ -405,7 +427,7 @@ class RecorderPage(QWidget):
     def set_replays(self, n):
         self._stat_replays.setText(str(n))
 
-    def set_rec_status(self, text, color="#52525b"):
+    def set_rec_status(self, text, color=Palette.STOPPED):
         self.status_label.setText(text)
         self.status_dot.setStyleSheet(f"color: {color}; font-size: 12px;")
 
@@ -576,7 +598,7 @@ class RecorderPage(QWidget):
             y_spin.setFixedWidth(110)
             pos_row.addWidget(y_spin)
             pick_btn = QPushButton("取当前光标")
-            pick_btn.setProperty("kind", "ghost")
+            pick_btn.setStyleSheet(button_stylesheet("ghost"))
             pick_btn.setCursor(Qt.CursorShape.PointingHandCursor)
 
             def _pick():
@@ -649,7 +671,7 @@ class RecorderPage(QWidget):
         cancel_btn.clicked.connect(dlg.reject)
         buttons.addWidget(cancel_btn)
         save_btn = QPushButton("保存")
-        save_btn.setProperty("kind", "accent")
+        save_btn.setStyleSheet(button_stylesheet("accent"))
         save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         buttons.addWidget(save_btn)
         layout.addLayout(buttons)
@@ -710,7 +732,7 @@ class RecorderPage(QWidget):
         y_spin.setFixedWidth(110)
         pos_row.addWidget(y_spin)
         pick_btn = QPushButton('取当前光标')
-        pick_btn.setProperty('kind', 'ghost')
+        pick_btn.setStyleSheet(button_stylesheet('ghost'))
 
         def _pick():
             pos = QCursor.pos()
@@ -774,7 +796,7 @@ class RecorderPage(QWidget):
         cancel_btn.clicked.connect(dlg.reject)
         buttons.addWidget(cancel_btn)
         add_btn = QPushButton('添加')
-        add_btn.setProperty('kind', 'accent')
+        add_btn.setStyleSheet(button_stylesheet('accent'))
         buttons.addWidget(add_btn)
         layout.addLayout(buttons)
 

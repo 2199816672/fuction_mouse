@@ -15,7 +15,8 @@ from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton,
-    QScrollArea, QSizeGrip, QSlider, QSpinBox, QTextEdit, QVBoxLayout, QWidget,
+    QScrollArea, QSizeGrip, QSizePolicy, QSlider, QSpinBox, QTextEdit,
+    QVBoxLayout, QWidget,
 )
 
 from core.image_matcher import (
@@ -27,7 +28,7 @@ from core.config import TEMPLATES_DIR
 from core.window_capture import (
     CAPTURE_METHODS, CLICK_METHODS, WindowCapture, is_window_valid, list_windows,
 )
-from gui.theme import Palette
+from gui.theme import Palette, button_stylesheet
 from gui.widgets import FlatCheckBox, UnitSpinBox
 
 
@@ -327,7 +328,7 @@ class RegionSelectDialog(QDialog):
         select_all_btn = QPushButton("整个窗口")
         select_all_btn.clicked.connect(lambda: self.canvas.set_region([0, 0, 1, 1]))
         reset_btn = QPushButton("重置")
-        reset_btn.setProperty("kind", "ghost")
+        reset_btn.setStyleSheet(button_stylesheet("ghost"))
         reset_btn.clicked.connect(self.canvas.clear_region)
         row.addWidget(select_all_btn)
         row.addWidget(reset_btn)
@@ -335,7 +336,7 @@ class RegionSelectDialog(QDialog):
         cancel_btn = QPushButton("取消")
         cancel_btn.clicked.connect(self.reject)
         ok_btn = QPushButton("确定")
-        ok_btn.setProperty("kind", "accent")
+        ok_btn.setStyleSheet(button_stylesheet("accent"))
         ok_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         ok_btn.clicked.connect(self.accept)
         row.addWidget(cancel_btn)
@@ -510,11 +511,11 @@ class PixelPickDialog(QDialog):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
         remove_btn = QPushButton("删除选中")
-        remove_btn.setProperty("kind", "ghost")
+        remove_btn.setStyleSheet(button_stylesheet("ghost"))
         remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         remove_btn.clicked.connect(self._remove_selected)
         clear_btn = QPushButton("清空")
-        clear_btn.setProperty("kind", "ghost")
+        clear_btn.setStyleSheet(button_stylesheet("ghost"))
         clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         clear_btn.clicked.connect(self._clear)
         btn_row.addWidget(remove_btn)
@@ -537,7 +538,7 @@ class PixelPickDialog(QDialog):
         cancel_btn = QPushButton("取消")
         cancel_btn.clicked.connect(self.reject)
         ok_btn = QPushButton("确定")
-        ok_btn.setProperty("kind", "accent")
+        ok_btn.setStyleSheet(button_stylesheet("accent"))
         ok_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         ok_btn.clicked.connect(self.accept)
         footer.addWidget(cancel_btn)
@@ -746,7 +747,8 @@ class RealTimePreviewWindow(QWidget):
         self.title_bar.setObjectName("previewTitleBar")
         self.title_bar.setFixedHeight(38)
         self.title_bar.setStyleSheet(
-            "#previewTitleBar { background: #27272a; border-bottom: 1px solid #3f3f46; }"
+            "#previewTitleBar { background: %s; border-bottom: 1px solid %s; }"
+            % (Palette.SURFACE_ALT, Palette.BORDER)
         )
         title_layout = QHBoxLayout(self.title_bar)
         title_layout.setContentsMargins(12, 0, 6, 0)
@@ -754,7 +756,8 @@ class RealTimePreviewWindow(QWidget):
 
         title_label = QLabel("实时捕获预览")
         title_label.setStyleSheet(
-            "color: #e4e4e7; font-weight: 600; background: transparent;"
+            "QLabel { color: %s; font-weight: 600; background: transparent; }"
+            % Palette.TEXT_STRONG
         )
         title_layout.addWidget(title_label)
         title_layout.addStretch(1)
@@ -950,7 +953,7 @@ class RealTimePreviewWindow(QWidget):
             return parent.get_window_hwnd()
         return None
 
-    def _set_status(self, text, color="#52525b"):
+    def _set_status(self, text, color=Palette.STOPPED):
         self.status_label.setText(text)
         self.status_label.setStyleSheet("color: %s; font-size: 12px;" % color)
 
@@ -1035,7 +1038,9 @@ class TaskDialog(QDialog):
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         content = QWidget()
-        content.setStyleSheet("background: transparent;")
+        # 用 objectName + 全局 QSS 上背景；裸 setStyleSheet 会传播到子控件，
+        # 曾让页头徽标变成深底深字而消失。
+        content.setObjectName("pageInner")
         form = QVBoxLayout(content)
         form.setContentsMargins(4, 0, 4, 0)
         form.setSpacing(12)
@@ -1168,11 +1173,11 @@ class TaskDialog(QDialog):
             self.pixel_pick_btn.setToolTip("打开目标窗口截图，在图上点击要检测的像素点")
             self.pixel_pick_btn.clicked.connect(self._pick_pixels)
             self.pixel_remove_btn = QPushButton("删除选中")
-            self.pixel_remove_btn.setProperty("kind", "ghost")
+            self.pixel_remove_btn.setStyleSheet(button_stylesheet("ghost"))
             self.pixel_remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             self.pixel_remove_btn.clicked.connect(self._remove_pixel_points)
             self.pixel_clear_btn = QPushButton("清空")
-            self.pixel_clear_btn.setProperty("kind", "ghost")
+            self.pixel_clear_btn.setStyleSheet(button_stylesheet("ghost"))
             self.pixel_clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             self.pixel_clear_btn.clicked.connect(self._clear_pixel_points)
             pick_layout.addWidget(self.pixel_pick_btn)
@@ -1323,7 +1328,7 @@ class TaskDialog(QDialog):
         cancel_btn.clicked.connect(self.reject)
         buttons.addWidget(cancel_btn)
         save_btn = QPushButton("保存")
-        save_btn.setProperty("kind", "accent")
+        save_btn.setStyleSheet(button_stylesheet("accent"))
         save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         save_btn.clicked.connect(self._save)
         buttons.addWidget(save_btn)
@@ -1746,7 +1751,9 @@ class MatcherPage(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
         content = QWidget()
-        content.setStyleSheet("background: transparent;")
+        # 用 objectName + 全局 QSS 上背景；裸 setStyleSheet 会传播到子控件，
+        # 曾让页头徽标变成深底深字而消失。
+        content.setObjectName("pageInner")
         root = QVBoxLayout(content)
         root.setContentsMargins(24, 18, 24, 18)
         root.setSpacing(12)
@@ -1767,7 +1774,7 @@ class MatcherPage(QWidget):
         status_layout = QHBoxLayout()
         status_layout.setSpacing(6)
         self.status_dot = QLabel("●")
-        self.status_dot.setStyleSheet("color: #52525b; font-size: 12px;")
+        self.status_dot.setStyleSheet(f"QLabel {{ color: {Palette.STOPPED}; font-size: 12px; }}")
         self.status_label = QLabel("就绪")
         self.status_label.setObjectName("fieldLabel")
         status_layout.addWidget(self.status_dot)
@@ -1781,9 +1788,13 @@ class MatcherPage(QWidget):
 
         stats_row = QHBoxLayout()
         stats_row.setSpacing(12)
-        self._stat_matches = self._make_stat_card(stats_row, "命中次数", "0", "#06b6d4")
-        self._stat_tasks = self._make_stat_card(stats_row, "识别任务", "0", "#a855f7")
-        self._stat_progress = self._make_stat_card(stats_row, "循环进度", "0/∞", "#f97316")
+        self._stat_matches = self._make_stat_card(stats_row, "命中次数", "0", Palette.CYAN)
+        self._stat_tasks = self._make_stat_card(stats_row, "识别任务", "0", Palette.PURPLE)
+        self._stat_progress = self._make_stat_card(stats_row, "循环进度", "0/∞", Palette.ORANGE)
+        # 三张卡等宽铺满，避免窗口变窄时最后一张被右侧裁切。
+        stats_row.setStretch(0, 1)
+        stats_row.setStretch(1, 1)
+        stats_row.setStretch(2, 1)
         root.addLayout(stats_row)
 
         settings_card = QFrame()
@@ -1799,7 +1810,7 @@ class MatcherPage(QWidget):
         window_label.setFixedWidth(60)
         window_row.addWidget(window_label)
         self.window_combo = QComboBox()
-        self.window_combo.setMinimumWidth(340)
+        self.window_combo.setMinimumWidth(260)
         self.window_combo.currentIndexChanged.connect(self._on_window_changed)
         window_row.addWidget(self.window_combo, 1)
         self.refresh_btn = QPushButton("刷新")
@@ -1827,24 +1838,31 @@ class MatcherPage(QWidget):
         option_row.addWidget(capture_label)
         self.capture_combo = QComboBox()
         self._fill_combo(self.capture_combo, CAPTURE_METHODS)
-        self.capture_combo.setFixedWidth(190)
+        # 可伸缩而非固定宽度：导航展开后内容区变窄，固定宽会把整行撑出视口。
+        self.capture_combo.setMinimumWidth(175)
+        self.capture_combo.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
         self.capture_combo.currentIndexChanged.connect(
             lambda _v: self.settingsChanged.emit()
         )
-        option_row.addWidget(self.capture_combo)
+        option_row.addWidget(self.capture_combo, 2)
 
         click_label = QLabel("点击方式")
         click_label.setObjectName("fieldLabel")
         option_row.addWidget(click_label)
         self.click_combo = QComboBox()
         self._fill_combo(self.click_combo, CLICK_METHODS)
-        self.click_combo.setFixedWidth(150)
+        self.click_combo.setMinimumWidth(140)
+        self.click_combo.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+        )
         self.click_combo.currentIndexChanged.connect(
             lambda _v: self.settingsChanged.emit()
         )
-        option_row.addWidget(self.click_combo)
+        option_row.addWidget(self.click_combo, 1)
 
-        option_row.addSpacing(16)
+        option_row.addSpacing(6)
         interval_label = QLabel("检测间隔")
         interval_label.setObjectName("fieldLabel")
         option_row.addWidget(interval_label)
@@ -1854,7 +1872,7 @@ class MatcherPage(QWidget):
         self.interval_spin.setFixedWidth(120)
         option_row.addWidget(self.interval_spin)
 
-        option_row.addSpacing(16)
+        option_row.addSpacing(6)
         loop_label = QLabel("循环次数")
         loop_label.setObjectName("fieldLabel")
         option_row.addWidget(loop_label)
@@ -1864,7 +1882,6 @@ class MatcherPage(QWidget):
         self.loops_spin.setValue(0)
         self.loops_spin.setFixedWidth(120)
         option_row.addWidget(self.loops_spin)
-        option_row.addStretch(1)
         settings_layout.addLayout(option_row)
 
         hint = QLabel(
@@ -1953,27 +1970,27 @@ class MatcherPage(QWidget):
         task_footer.addWidget(footer_hint)
         task_footer.addStretch(1)
         self.export_btn = QPushButton("导出方案")
-        self.export_btn.setProperty("kind", "ghost")
+        self.export_btn.setStyleSheet(button_stylesheet("ghost"))
         self.export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.export_btn.setToolTip("把所有识别任务（含图片）打包成一个文件，方便分享给别人")
         self.export_btn.clicked.connect(self._export_profile)
         self.import_btn = QPushButton("导入方案")
-        self.import_btn.setProperty("kind", "ghost")
+        self.import_btn.setStyleSheet(button_stylesheet("ghost"))
         self.import_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.import_btn.setToolTip("加载别人分享的识图方案文件，可直接追加或替换当前任务")
         self.import_btn.clicked.connect(self._import_profile)
         self.edit_btn = QPushButton("编辑")
         self.edit_btn.clicked.connect(self._edit_selected)
         self.preview_btn = QPushButton("预览图片")
-        self.preview_btn.setProperty("kind", "ghost")
+        self.preview_btn.setStyleSheet(button_stylesheet("ghost"))
         self.preview_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.preview_btn.setToolTip("查看所选任务用于识别的模板图片")
         self.preview_btn.clicked.connect(self._preview_selected_image)
         self.delete_btn = QPushButton("删除")
-        self.delete_btn.setProperty("kind", "danger")
+        self.delete_btn.setStyleSheet(button_stylesheet("danger"))
         self.delete_btn.clicked.connect(self._delete_selected)
         self.clear_btn = QPushButton("清空")
-        self.clear_btn.setProperty("kind", "ghost")
+        self.clear_btn.setStyleSheet(button_stylesheet("ghost"))
         self.clear_btn.clicked.connect(self._clear_tasks)
         task_footer.addWidget(self.export_btn)
         task_footer.addWidget(self.import_btn)
@@ -1984,17 +2001,19 @@ class MatcherPage(QWidget):
         task_layout.addLayout(task_footer)
         root.addWidget(task_card, 2)
 
-        btn_layout = QHBoxLayout()
-        btn_layout.setContentsMargins(24, 8, 24, 12)
+        action_bar = QFrame()
+        action_bar.setObjectName("actionBar")
+        btn_layout = QHBoxLayout(action_bar)
+        btn_layout.setContentsMargins(20, 10, 20, 10)
         btn_layout.setSpacing(10)
         self.start_btn = QPushButton("  ▶  开始识别")
-        self.start_btn.setProperty("kind", "success")
+        self.start_btn.setStyleSheet(button_stylesheet("success"))
         self.start_btn.setMinimumHeight(38)
         self.start_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.start_btn.clicked.connect(self.startClicked.emit)
         btn_layout.addWidget(self.start_btn)
         self.stop_btn = QPushButton("  ⏹  停止")
-        self.stop_btn.setProperty("kind", "danger")
+        self.stop_btn.setStyleSheet(button_stylesheet("danger"))
         self.stop_btn.setMinimumHeight(38)
         self.stop_btn.setEnabled(False)
         self.stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2014,7 +2033,7 @@ class MatcherPage(QWidget):
         self.log_text.setMinimumHeight(60)
         log_layout.addWidget(self.log_text)
         root.addWidget(log_card, 1)
-        outer.addLayout(btn_layout)
+        outer.addWidget(action_bar)
 
         self.interval_spin.valueChanged.connect(lambda _v: self.settingsChanged.emit())
         self.loops_spin.valueChanged.connect(lambda _v: self.settingsChanged.emit())
@@ -2023,7 +2042,7 @@ class MatcherPage(QWidget):
 
     def _make_add_button(self, text, task_type):
         btn = QPushButton(text)
-        btn.setProperty("kind", "ghost")
+        btn.setStyleSheet(button_stylesheet("ghost"))
         btn.setCursor(Qt.CursorShape.PointingHandCursor)
         btn.clicked.connect(lambda _checked=False, t=task_type: self._add_task(t))
         return btn
@@ -2031,6 +2050,7 @@ class MatcherPage(QWidget):
     def _make_stat_card(self, parent, title, value, color):
         card = QFrame()
         card.setObjectName("statCard")
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         layout = QVBoxLayout(card)
         layout.setSpacing(4)
         t = QLabel(title)
@@ -2038,7 +2058,7 @@ class MatcherPage(QWidget):
         layout.addWidget(t)
         v = QLabel(value)
         v.setObjectName("statValue")
-        v.setStyleSheet(f"color: {color};")
+        v.setStyleSheet(f"QLabel {{ color: {color}; }}")
         layout.addWidget(v)
         parent.addWidget(card)
         return v
@@ -2859,7 +2879,7 @@ class MatcherPage(QWidget):
         self.interval_spin.blockSignals(False)
 
     # ─── 状态 ─────────────────────────────────────
-    def set_status(self, text, color="#52525b"):
+    def set_status(self, text, color=Palette.STOPPED):
         self.status_label.setText(text)
         self.status_dot.setStyleSheet(f"color: {color}; font-size: 12px;")
 
@@ -2868,13 +2888,13 @@ class MatcherPage(QWidget):
         self._paused = paused
         if paused:
             self.start_btn.setText("  ▶  继续")
-            self.start_btn.setProperty("kind", "accent")
+            self.start_btn.setStyleSheet(button_stylesheet("accent"))
         elif running:
             self.start_btn.setText("  ⏸  暂停")
-            self.start_btn.setProperty("kind", "warning")
+            self.start_btn.setStyleSheet(button_stylesheet("warning"))
         else:
             self.start_btn.setText("  ▶  开始识别")
-            self.start_btn.setProperty("kind", "success")
+            self.start_btn.setStyleSheet(button_stylesheet("success"))
         self.start_btn.style().unpolish(self.start_btn)
         self.start_btn.style().polish(self.start_btn)
         self.stop_btn.setEnabled(running)

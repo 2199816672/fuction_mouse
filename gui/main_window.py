@@ -27,7 +27,7 @@ from gui.matcher_page import MatcherPage
 from gui.recorder_page import RecorderPage
 from gui.keyboard_page import KeyboardPage
 from gui.settings_page import SettingsPage
-from gui.theme import Palette
+from gui.theme import Palette, button_stylesheet, setup_window_chrome
 
 
 class _LogEmitter(QObject):
@@ -51,6 +51,9 @@ class _UiBridge(QObject):
     # 回放线程要驱动界面上的“正在回放”提示；必须经过信号回到 GUI 线程，
     # 直接在播放线程里 setText 会导致 Qt 控件跨线程访问（偶发崩溃 / 花屏）。
     playEvent = Signal(object)
+    # keyboard 库的回调跑在它自己的监听线程里，必须经信号回到 GUI 线程
+    # 才能读写 QSpinBox / QComboBox，否则属于跨线程访问 Qt 控件。
+    hotkeyCall = Signal(object)
 
 
 class LogHandler(logging.Handler):
@@ -87,7 +90,15 @@ class MainWindow(FluentWindow):
         self._start_time = None
         self._run_accum = 0.0
         self._last_click_count = 0
-        self._last_toggle_time = 0.0
+        # 防抖按功能分桶：0.6 秒内连续启动"连点器 + 识图"是合法操作，
+        # 全局单时间戳会静默吞掉第二个快捷键。
+        self._last_toggle_times = {}
+        self._update_stop = threading.Event()
+        self._update_thread = None
+        self._is_quitting = False
+        # “文本粘贴”模式会临时覆盖剪贴板，记录原始内容以便粘贴完成后还原。
+        self._clipboard_restore = None
+        self._paste_pending = False
 
         self.setWindowIcon(QIcon(self._ICON_PATH))
 
@@ -100,18 +111,28 @@ class MainWindow(FluentWindow):
         self._ui_bridge.hotkeyStop.connect(self._act_stop)
         self._ui_bridge.updateResult.connect(self._on_update_result)
         self._ui_bridge.playEvent.connect(self.recorder_page.show_play_visualization)
+        self._ui_bridge.hotkeyCall.connect(self._on_hotkey_call)
 
-        # 录制器在“保存/加载/清空”时也要能输出日志
+        # 录制器在“保存/加载/清空”时也要能输出日志；回放可视化回调必须
+        # 一开始就装好，否则"只加载录像、从未录制过"时界面不会显示正在回放。
         self.recorder.set_callbacks(
             on_state=lambda s: self._ui_bridge.refreshed.emit(),
             on_event=lambda c: self._ui_bridge.refreshed.emit(),
             on_log=lambda m: logging.info(m),
+            on_play_event=lambda evt: self._ui_bridge.playEvent.emit(evt),
         )
 
         self._setup_logging()
         self._setup_hotkeys()
         self._setup_tray()
+
+        # 持有 QTimer 实例而不是递归 singleShot：退出时能显式停止，
+        # 避免窗口销毁后定时器仍去访问正在析构的控件。
+        self._tick_timer = QTimer(self)
+        self._tick_timer.setInterval(1000)
+        self._tick_timer.timeout.connect(self._tick)
         self._tick()
+        self._tick_timer.start()
 
         # 连点器页实时光标显示（250ms 刷新；页面不可见时跳过查询，不占资源）
         self._cursor_timer = QTimer(self)
@@ -122,7 +143,9 @@ class MainWindow(FluentWindow):
         QTimer.singleShot(2500, self._auto_check_update)
 
         self.setWindowTitle(f"Function Mouse v{APP_VERSION}")
-        self.resize(1000, 680)
+        self.resize(1200, 720)
+        # 关闭 Mica、展开左侧导航，让窗口 chrome 与内容区保持同一套深色语言。
+        setup_window_chrome(self)
 
     def _build_pages(self):
         self.clicker_page = ClickerPage()
@@ -154,7 +177,8 @@ class MainWindow(FluentWindow):
         self.clicker_page.getCursorPos.connect(self._get_cursor_pos)
 
         self.matcher_page.startClicked.connect(self._act_toggle)
-        self.matcher_page.pauseClicked.connect(self._act_toggle)
+        # 识图页的暂停由 start_btn 兼任（startClicked 会走 _act_toggle），
+        # pauseClicked 从未 emit，不再连接一个死信号。
         self.matcher_page.stopClicked.connect(self._act_stop)
         self.matcher_page.tasksChanged.connect(self._save_matcher_settings)
         self.matcher_page.settingsChanged.connect(self._save_matcher_settings)
@@ -202,10 +226,10 @@ class MainWindow(FluentWindow):
     # ─── 操作逻辑 ────────────────────────────────────
     def _act_toggle(self):
         now = time.time()
-        if now - self._last_toggle_time < 0.6:
-            return
-        self._last_toggle_time = now
         func = self._current_func()
+        if now - self._last_toggle_times.get(func, 0.0) < 0.6:
+            return
+        self._last_toggle_times[func] = now
 
         # 录制期间不允许启动其他模块，否则模拟产生的鼠标/键盘也会被录进文件
         if self.recorder.state == RecordState.RECORDING and func != "recorder":
@@ -344,7 +368,13 @@ class MainWindow(FluentWindow):
                 sequence = list(self.keyboard._sequence)
             elif mode_idx == 2:        # 文本粘贴
                 if text:
-                    QApplication.clipboard().setText(text)
+                    # 先备份用户原有剪贴板（含图片 / 富文本等），粘贴完成后还原，
+                    # 避免覆盖用户正在使用的剪贴板内容。
+                    clipboard = QApplication.clipboard()
+                    if not self._paste_pending:
+                        self._clipboard_restore = clipboard.mimeData()
+                    clipboard.setText(text)
+                    self._paste_pending = True
                     sequence = [
                         {"key": "ctrl", "action": "down", "duration": 50},
                         {"key": "v", "action": "press", "duration": 50},
@@ -673,8 +703,9 @@ class MainWindow(FluentWindow):
         autostart_ok = set_autostart(autostart)
         if not autostart_ok:
             logging.warning("开机自启动设置写入注册表失败（可能被安全软件拦截）")
+        # 同一次写入带上开机自启值，避免 config.json 与内存状态长期不一致
+        new_cfg["auto_start_boot"] = autostart
         self.config.update(**new_cfg)
-        self.config.data.auto_start_boot = autostart
         self._save_tool_settings()
         self._apply_settings()
         if autostart_ok:
@@ -739,17 +770,33 @@ class MainWindow(FluentWindow):
 
     def _auto_check_update(self):
         if getattr(self.config.data, "auto_check_update", True):
-            self._check_update()
+            # 自动检查只在"确实有新版本"时提示，开机自启不再弹出无意义的通知
+            self._check_update(silent=True)
 
     @staticmethod
     def _version_tuple(version):
         import re
-        parts = re.findall(r"\d+", str(version or ""))
-        return tuple(int(p) for p in parts[:4]) or (0,)
+        parts = re.findall(r"\d+", str(version or ""))[:4]
+        # 补齐到固定 4 段，(1,2) 与 (1,2,0) 才能正确比较
+        parts += ["0"] * (4 - len(parts))
+        return tuple(int(p) for p in parts)
 
-    def _check_update(self):
+    def _check_update(self, silent=False):
         import urllib.request
         import json
+
+        thread = getattr(self, "_update_thread", None)
+        if thread is not None and thread.is_alive():
+            return  # 重复点击时不要叠加多个请求 / 提示条
+
+        def _safe_emit(*args):
+            if self._update_stop.is_set():
+                return
+            try:
+                self._ui_bridge.updateResult.emit(*args)
+            except RuntimeError:
+                # 窗口已销毁（请求期间用户退出了程序）
+                pass
 
         def _do_check():
             try:
@@ -759,30 +806,33 @@ class MainWindow(FluentWindow):
                     data = json.loads(resp.read().decode())
                 remote_ver = str(data.get("tag_name", "")).lstrip("vV")
                 if remote_ver and self._version_tuple(remote_ver) > self._version_tuple(APP_VERSION):
-                    self._ui_bridge.updateResult.emit(
-                        "warning", "有新版本", f"发现新版本 v{remote_ver}"
+                    _safe_emit(
+                        "warning", "有新版本",
+                        f"发现新版本 v{remote_ver}，请到 GitHub Releases 下载安装包。",
                     )
-                else:
-                    self._ui_bridge.updateResult.emit(
-                        "success", "检查更新",
-                        f"当前版本 v{APP_VERSION}，已是最新。",
-                    )
+                elif not silent:
+                    _safe_emit("success", "检查更新", f"当前版本 v{APP_VERSION}，已是最新。")
             except Exception:
-                self._ui_bridge.updateResult.emit(
-                    "info", "检查更新",
-                    f"当前版本 v{APP_VERSION}，无法连接服务器。",
-                )
+                # except 分支里的 emit 同样要保护，否则窗口销毁后会变成
+                # 线程内未处理异常（--windowed 下看不到任何提示）。
+                if not silent:
+                    _safe_emit(
+                        "info", "检查更新",
+                        f"当前版本 v{APP_VERSION}，无法连接服务器。",
+                    )
 
-        threading.Thread(target=_do_check, daemon=True).start()
+        self._update_thread = threading.Thread(target=_do_check, daemon=True)
+        self._update_thread.start()
 
     def _on_update_result(self, level, title, message):
         from qfluentwidgets import InfoBar
+        duration = 8000 if level == "warning" else 4000
         if level == "warning":
-            InfoBar.warning(title=title, content=message, parent=self)
+            InfoBar.warning(title=title, content=message, duration=duration, parent=self)
         elif level == "success":
-            InfoBar.success(title=title, content=message, parent=self)
+            InfoBar.success(title=title, content=message, duration=duration, parent=self)
         else:
-            InfoBar.info(title=title, content=message, parent=self)
+            InfoBar.info(title=title, content=message, duration=duration, parent=self)
 
     def _show_about(self):
         from qfluentwidgets import MessageBox
@@ -801,6 +851,14 @@ class MainWindow(FluentWindow):
 
     # ─── UI 刷新 ─────────────────────────────────────
     def _refresh_ui(self):
+        # “文本粘贴”完成后，把用户原来的剪贴板内容还原回来。
+        # _refresh_ui 由工作线程经信号切回 GUI 线程后调用，这里操作剪贴板是安全的。
+        if self._paste_pending and self.keyboard.state == KeyboardState.IDLE:
+            self._paste_pending = False
+            if self._clipboard_restore is not None:
+                QApplication.clipboard().setMimeData(self._clipboard_restore)
+                self._clipboard_restore = None
+
         clicker_running = self.clicker.state == ClickState.RUNNING
         clicker_paused = self.clicker.state == ClickState.PAUSED
         is_recording = self.recorder.state == RecordState.RECORDING
@@ -831,15 +889,15 @@ class MainWindow(FluentWindow):
 
         if clicker_running:
             self.clicker_page.start_btn.setText("  ⏸  暂停")
-            self.clicker_page.start_btn.setProperty("kind", "warning")
+            self.clicker_page.start_btn.setStyleSheet(button_stylesheet("warning"))
             self.clicker_page.stop_btn.setEnabled(True)
         elif clicker_paused:
             self.clicker_page.start_btn.setText("  ▶  继续")
-            self.clicker_page.start_btn.setProperty("kind", "accent")
+            self.clicker_page.start_btn.setStyleSheet(button_stylesheet("accent"))
             self.clicker_page.stop_btn.setEnabled(True)
         else:
             self.clicker_page.start_btn.setText("  ▶  开始")
-            self.clicker_page.start_btn.setProperty("kind", "success")
+            self.clicker_page.start_btn.setStyleSheet(button_stylesheet("success"))
             self.clicker_page.stop_btn.setEnabled(False)
         self.clicker_page.start_btn.style().unpolish(self.clicker_page.start_btn)
         self.clicker_page.start_btn.style().polish(self.clicker_page.start_btn)
@@ -926,7 +984,6 @@ class MainWindow(FluentWindow):
         self.keyboard_page.set_repeats(self.keyboard.repeat_count)
         self.keyboard_page.set_errors(self.keyboard.error_count)
         self.matcher_page.refresh_window_state()
-        QTimer.singleShot(1000, self._tick)
 
     @staticmethod
     def _format_duration(seconds):
@@ -956,12 +1013,16 @@ class MainWindow(FluentWindow):
         plan.append(("hk_jump_pos", ("call", self._jump_to_fixed_pos)))
 
         def _make_handler(action):
-            """工厂函数避免 lambda 闭包捕获循环变量。"""
+            """工厂函数避免 lambda 闭包捕获循环变量。
+
+            所有分支都只发信号，绝不在 keyboard 的监听线程里直接调用
+            会读写 Qt 控件的函数（F9 捕获坐标 / F11 跳转位置原本就漏了这层）。
+            """
             if action[0] == "toggle":
                 return lambda idx=action[1]: self._ui_bridge.hotkeyToggle.emit(idx)
             if action[0] == "stop":
                 return lambda: self._ui_bridge.hotkeyStop.emit()
-            return action[1]
+            return lambda fn=action[1]: self._ui_bridge.hotkeyCall.emit(fn)
 
         seen = {}  # 键值(小写) -> 配置键，重复键只让第一个生效
         for cfg_key, action in plan:
@@ -1024,15 +1085,35 @@ class MainWindow(FluentWindow):
             self.switchTo(pages[page_idx])
         self._act_toggle()
 
+    def _on_hotkey_call(self, callback):
+        """快捷键回调统一在这里（GUI 线程）执行。"""
+        try:
+            callback()
+        except Exception as e:
+            logging.warning(f"快捷键操作失败: {e}")
+
     # ─── 托盘 ────────────────────────────────────────
-    def _setup_tray(self):
+    def _setup_tray(self, attempt=0):
+        if getattr(self, "_is_quitting", False):
+            return
+        self._tray = None
         if not QSystemTrayIcon.isSystemTrayAvailable():
+            # Windows 开机自启阶段托盘可能尚未就绪，重试几次；最终仍不可用
+            # 时不能让 --minimized 启动的程序既无窗口又无托盘图标。
+            if attempt < 5:
+                QTimer.singleShot(1000, lambda: self._setup_tray(attempt + 1))
+            elif not self.isVisible():
+                self.showNormal()
+                logging.warning("系统托盘不可用，已恢复显示主窗口")
             return
 
         self._tray = QSystemTrayIcon(QIcon(self._ICON_PATH), self)
         self._tray.setToolTip(f"Function Mouse v{APP_VERSION}")
         menu = QMenu()
-        menu.setStyleSheet(f"background: {Palette.SURFACE}; color: {Palette.TEXT}; border: 1px solid {Palette.BORDER};")
+        menu.setStyleSheet(
+            f"QMenu {{ background: {Palette.SURFACE}; color: {Palette.TEXT}; "
+            f"border: 1px solid {Palette.BORDER_STRONG}; border-radius: 10px; padding: 6px; }}"
+        )
         show_action = QAction("显示", self)
         show_action.triggered.connect(self._show_window)
         menu.addAction(show_action)
@@ -1049,6 +1130,12 @@ class MainWindow(FluentWindow):
         self.raise_()
 
     def _quit(self):
+        self._is_quitting = True
+        self._update_stop.set()
+        for timer in (getattr(self, "_tick_timer", None),
+                      getattr(self, "_cursor_timer", None)):
+            if timer is not None:
+                timer.stop()
         # 退出前把防抖中的识图设置立即落盘，避免最后几秒的修改丢失
         timer = getattr(self, "_matcher_save_timer", None)
         if timer is not None and timer.isActive():
@@ -1130,6 +1217,14 @@ class MainWindow(FluentWindow):
         root_logger.setLevel(logging.DEBUG)
         logging.info(f"Function Mouse v{APP_VERSION} 已就绪")
 
+    def _minimize_to_tray(self):
+        """开机自启 --minimized 时的入口：托盘不可用则退回任务栏可见状态。"""
+        if getattr(self, "_tray", None) is None:
+            logging.warning("系统托盘不可用，改为最小化到任务栏")
+            self.showMinimized()
+        else:
+            self.hide()
+
     def closeEvent(self, event):
         tray = getattr(self, "_tray", None)
         if self.config.data.close_to_tray and tray is not None:
@@ -1140,7 +1235,12 @@ class MainWindow(FluentWindow):
             )
             event.ignore()
             self.hide()
+        elif self.config.data.close_to_tray and tray is None:
+            # 托盘创建失败时不能把窗口藏成"完全不可见"且无法恢复
+            event.ignore()
+            self.showMinimized()
         else:
+            event.accept()
             self._quit()
 
 

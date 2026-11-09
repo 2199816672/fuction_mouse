@@ -7,6 +7,20 @@ from enum import Enum
 from typing import Optional, Callable, Tuple
 
 
+# 与 window_capture.py 保持一致：显式声明 Win32 函数原型，64 位下才能正确处理
+# 句柄 / 坐标参数（裸用 ctypes.windll.user32 时默认按 c_int 转换，存在截断风险）。
+_user32 = ctypes.WinDLL("user32", use_last_error=True)
+_user32.GetCursorPos.argtypes = [ctypes.POINTER(ctypes.wintypes.POINT)]
+_user32.GetCursorPos.restype = ctypes.wintypes.BOOL
+_user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+_user32.SetCursorPos.restype = ctypes.wintypes.BOOL
+_user32.mouse_event.argtypes = [
+    ctypes.wintypes.DWORD, ctypes.wintypes.DWORD,
+    ctypes.wintypes.DWORD, ctypes.wintypes.DWORD, ctypes.c_size_t,
+]
+_user32.mouse_event.restype = None
+
+
 class ClickState(Enum):
     IDLE = "idle"
     RUNNING = "running"
@@ -32,6 +46,9 @@ class MouseClicker:
         self._hold_active = False
         self._hold_button = ""
         self._hold_clicked_at = 0.0
+        self._hold_owner = None
+        # 保护 hold 状态：stop() 与工作线程可能同时读改写 _hold_active。
+        self._hold_lock = threading.Lock()
         self._run_token = 0
 
     @property
@@ -86,13 +103,13 @@ class MouseClicker:
     @staticmethod
     def get_cursor_pos():
         pt = ctypes.wintypes.POINT()
-        ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+        _user32.GetCursorPos(ctypes.byref(pt))
         return pt.x, pt.y
 
     @staticmethod
     def move_cursor(x, y):
         """把光标移动到屏幕坐标 (x, y)，超界时由系统自动夹紧。"""
-        return bool(ctypes.windll.user32.SetCursorPos(int(x), int(y)))
+        return bool(_user32.SetCursorPos(int(x), int(y)))
 
     _BUTTON_FLAGS = {
         "left":   (0x0002, 0x0004),
@@ -108,20 +125,20 @@ class MouseClicker:
         """
         if self._pos_mode == "fixed":
             try:
-                ctypes.windll.user32.SetCursorPos(int(x), int(y))
+                _user32.SetCursorPos(int(x), int(y))
             except Exception:
                 pass
             return int(x), int(y)
         return MouseClicker.get_cursor_pos()
 
     def _do_click_single(self, x, y):
-        user32 = ctypes.windll.user32
+        user32 = _user32
         flags, extra = self._BUTTON_FLAGS[self._button]
         user32.mouse_event(flags, 0, 0, 0, 0)
         user32.mouse_event(extra, 0, 0, 0, 0)
 
     def _do_click_double(self, x, y):
-        user32 = ctypes.windll.user32
+        user32 = _user32
         flags, extra = self._BUTTON_FLAGS[self._button]
         # 双击成对发出，中途不再移动光标，避免两次点击落在不同位置
         for _ in range(2):
@@ -130,19 +147,19 @@ class MouseClicker:
             time.sleep(0.03)
 
     def _do_click_down(self, x, y):
-        user32 = ctypes.windll.user32
+        user32 = _user32
         flag = self._BUTTON_FLAGS[self._button][0]
         user32.mouse_event(flag, 0, 0, 0, 0)
         # 记录实际按下的键，抬起时即使配置已变也能松开正确的键
         self._hold_button = self._button
 
     def _do_click_up(self):
-        user32 = ctypes.windll.user32
+        user32 = _user32
         button = self._hold_button or self._button
         flag = self._BUTTON_FLAGS.get(button, self._BUTTON_FLAGS["left"])[1]
         user32.mouse_event(flag, 0, 0, 0, 0)
 
-    def _do_click(self):
+    def _do_click(self, token=None):
         if self._pos_mode == "fixed":
             x, y = self._fixed_pos
         else:
@@ -154,16 +171,23 @@ class MouseClicker:
             self._do_click_double(x, y)
         elif self._click_mode == "hold":
             now = time.time()
-            if not self._hold_active:
-                self._do_click_down(x, y)
-                self._hold_active = True
-                self._hold_clicked_at = now
-                self._click_count += 1
-                self._notify_count()
-            elif now - self._hold_clicked_at >= 0.5:
-                # 按住期间按 0.5 秒节流统计，否则一次长按只算一次点击
-                self._hold_clicked_at = now
-                self._click_count += 1
+            counted = False
+            with self._hold_lock:
+                if not self._hold_active:
+                    self._do_click_down(x, y)
+                    self._hold_active = True
+                    # 记下是哪一轮任务按下的：旧线程退出时只能松开自己的键，
+                    # 不能误松刚启动的新任务按下的键。
+                    self._hold_owner = token
+                    self._hold_clicked_at = now
+                    self._click_count += 1
+                    counted = True
+                elif now - self._hold_clicked_at >= 0.5:
+                    # 按住期间按 0.5 秒节流统计，否则一次长按只算一次点击
+                    self._hold_clicked_at = now
+                    self._click_count += 1
+                    counted = True
+            if counted:
                 self._notify_count()
             return
         else:
@@ -172,13 +196,25 @@ class MouseClicker:
         self._click_count += 1
         self._notify_count()
 
-    def _release_hold(self):
-        if not self._hold_active:
-            return False
-        self._do_click_up()
-        self._hold_active = False
-        self._hold_button = ""
-        return True
+    _ANY_OWNER = object()
+
+    def _release_hold(self, owner=_ANY_OWNER):
+        """抬起按住的鼠标键。
+
+        ``owner`` 传本轮 run token 时只释放该轮按下的键；不传（stop / pause /
+        start 从主线程调用）则释放当前任意按住的键。这样即使 join 超时，
+        旧线程迟到按下也能在自己的 finally 里被抬起，又不会误松新任务的键。
+        """
+        with self._hold_lock:
+            if not self._hold_active:
+                return False
+            if owner is not self._ANY_OWNER and self._hold_owner != owner:
+                return False
+            self._do_click_up()
+            self._hold_active = False
+            self._hold_button = ""
+            self._hold_owner = None
+            return True
 
     def start(self):
         if self._state == ClickState.RUNNING:
@@ -218,7 +254,14 @@ class MouseClicker:
             and thread.is_alive()
             and thread is not threading.current_thread()
         ):
-            thread.join(0.3)
+            # 分片 join（总上限 1 秒）：等待期间线程能用 stop_event 立刻醒来，
+            # 绝大多数情况会在 100ms 内退出，不会留下"按下未抬起"的窗口。
+            for _ in range(10):
+                thread.join(0.1)
+                if not thread.is_alive():
+                    break
+        # 主线程无条件兜底一次；join 超时也不影响，工作线程会在自己的
+        # finally 里用 token 释放迟到的按下。
         self._release_hold()
         self._state = ClickState.IDLE
         self._notify()
@@ -245,18 +288,18 @@ class MouseClicker:
             )
 
         try:
-            time.sleep(0.3)
+            self._stop_event.wait(0.3)
             while not stopped():
                 if self._pause_event.is_set():
                     # 暂停/停止可能与按下动作并发，这里补一次抬起，避免按键卡住
-                    self._release_hold()
+                    self._release_hold(token)
                     time.sleep(0.05)
                     continue
-                self._do_click()
+                self._do_click(token)
                 if stopped():
                     break
                 if self._total_clicks > 0 and self._click_count >= self._total_clicks:
-                    self._release_hold()
+                    self._release_hold(token)
                     self._state = ClickState.IDLE
                     self._notify()
                     break
@@ -270,12 +313,12 @@ class MouseClicker:
         except Exception as e:
             import logging
             logging.error(f"连点器异常: {e}")
-            self._release_hold()
+            self._release_hold(token)
             if token is None or token == self._run_token:
                 self._state = ClickState.IDLE
                 self._notify()
         finally:
-            # 停止时若刚好在按下之后，循环条件已退出，需要在这里补发抬起。
-            # 仅当本轮仍是最新任务时才释放，避免误松新任务按下的键。
-            if token is None or token == self._run_token:
-                self._release_hold()
+            # 无条件释放"本线程自己按下"的键：stop() 递增 token 后旧线程
+            # 仍可能迟到按下，若用 token 相等判断跳过，鼠标键会永久卡住。
+            # _release_hold 内部按 owner 比对，不会误松新任务按下的键。
+            self._release_hold(token)

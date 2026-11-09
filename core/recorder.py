@@ -1,7 +1,10 @@
 import time
 import threading
 import ctypes
+import ctypes.wintypes
 import json
+import math
+import os
 from enum import Enum
 from typing import Optional, Callable, List
 from dataclasses import dataclass, asdict
@@ -12,6 +15,26 @@ class RecordState(Enum):
     RECORDING = "recording"
     PLAYING = "playing"
     PAUSED = "paused"
+
+
+# 与 window_capture.py / clicker.py / keyboard_emulator.py 保持一致：显式声明
+# Win32 函数原型，64 位下才能正确处理参数（裸用 ctypes.windll.user32 时默认按
+# c_int 转换，写入坐标 / 虚拟键码时存在截断风险）。
+_user32 = ctypes.WinDLL("user32", use_last_error=True)
+_user32.VkKeyScanW.argtypes = [ctypes.wintypes.WCHAR]
+_user32.VkKeyScanW.restype = ctypes.c_short
+_user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+_user32.SetCursorPos.restype = ctypes.wintypes.BOOL
+_user32.mouse_event.argtypes = [
+    ctypes.wintypes.DWORD, ctypes.wintypes.DWORD,
+    ctypes.wintypes.DWORD, ctypes.wintypes.DWORD, ctypes.c_size_t,
+]
+_user32.mouse_event.restype = None
+_user32.keybd_event.argtypes = [
+    ctypes.wintypes.BYTE, ctypes.wintypes.BYTE,
+    ctypes.wintypes.DWORD, ctypes.c_ulonglong,
+]
+_user32.keybd_event.restype = None
 
 
 @dataclass
@@ -179,8 +202,13 @@ def _parse_event(raw):
     if event_type not in _EVENT_TYPES:
         return None
     try:
-        timestamp = max(0.0, float(raw.get("timestamp", 0.0)))
-    except (TypeError, ValueError):
+        timestamp = float(raw.get("timestamp", 0.0))
+        # json.load 会把 1e400 / Infinity 解析成 inf，传给 Event.wait(inf)
+        # 会抛 OverflowError 让整份录像无法回放；这类记录直接丢弃。
+        if not math.isfinite(timestamp):
+            return None
+        timestamp = max(0.0, timestamp)
+    except (TypeError, ValueError, OverflowError):
         return None
     try:
         x = int(raw.get("x", 0))
@@ -214,6 +242,10 @@ class Recorder:
         self._on_state_change: Optional[Callable] = None
         self._on_event_record: Optional[Callable] = None
         self._on_log: Optional[Callable] = None
+        # 必须在 __init__ 里初始化：未调用 set_callbacks() 就直接回放时，
+        # _play_run 会在第一个事件后因属性不存在抛 AttributeError，异常被吞掉
+        # 后还会错误地报告"回放完成"。
+        self._on_play_event: Optional[Callable] = None
         self._held_buttons = {}
         self._held_keys = {}
         self._record_id = 0
@@ -352,9 +384,10 @@ class Recorder:
         self._release_all()
         self._state = RecordState.IDLE
         self._notify_state()
+        self._log("回放已停止")
 
     def _release_all(self, owner=None):
-        user32 = ctypes.windll.user32
+        user32 = _user32
         up_flags = {"left": 0x0004, "right": 0x0010, "middle": 0x0040}
         xbutton_data = {"x1": 1, "x2": 2}
         for button, held_by in list(self._held_buttons.items()):
@@ -400,13 +433,23 @@ class Recorder:
         if self._state != RecordState.IDLE:
             self._log("请先停止录制或回放后再保存")
             return False
+        # 先写临时文件再原子替换：写到一半崩溃/断电不会留下损坏的 JSON，
+        # 也不会把用户已有的录像直接截断。
+        tmp_path = f"{filepath}.tmp"
         try:
             data = [asdict(e) for e in self._events]
-            with open(filepath, "w", encoding="utf-8") as f:
+            with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp_path, filepath)
         except Exception as e:
             self._log(f"保存失败: {e}")
             return False
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
         self._log(f"已保存: {filepath}")
         return True
 
@@ -659,7 +702,7 @@ class Recorder:
     def _play_run(self, play_id=None):
         from core.keyboard_emulator import send_unicode_char
 
-        user32 = ctypes.windll.user32
+        user32 = _user32
         MOUSEEVENTF = {
             "left": (0x0002, 0x0004),
             "right": (0x0008, 0x0010),
@@ -709,6 +752,7 @@ class Recorder:
                         return vk & 0xFF, bool((vk >> 8) & 0x01)
             return None, False
 
+        failed = False
         try:
             play_idx = 0
             while True:
@@ -735,7 +779,9 @@ class Recorder:
 
                     delay = (evt.timestamp - prev_time) / self._play_speed
                     if delay > 0:
-                        self._stop_event.wait(timeout=delay)
+                        # 上限 60 秒：损坏/手工编辑的录像里异常大的间隔不会让
+                        # Event.wait 抛 OverflowError，也不会永久卡住回放。
+                        self._stop_event.wait(timeout=min(delay, 60.0))
                     if self._stop_event.is_set() or not alive():
                         break
                     # 暂停可能正好发生在等待期间；恢复前不能继续执行，
@@ -806,6 +852,7 @@ class Recorder:
                 self._play_count = play_idx + 1
                 play_idx += 1
         except Exception as exc:
+            failed = True
             import logging
             logging.error(f"回放异常: {exc}")
             self._log(f"回放异常: {exc}")
@@ -817,4 +864,10 @@ class Recorder:
             if alive():
                 self._state = RecordState.IDLE
                 self._notify_state()
-                self._log(f"回放完成 | 共 {self._play_count} 次")
+                # 异常被吞掉后不能谎报"完成"，否则用户以为录像正常跑完了。
+                if failed:
+                    self._log(f"回放异常终止 | 已完成 {self._play_count} 次")
+                elif self._stop_event.is_set():
+                    self._log(f"回放已停止 | 已完成 {self._play_count} 次")
+                else:
+                    self._log(f"回放完成 | 共 {self._play_count} 次")

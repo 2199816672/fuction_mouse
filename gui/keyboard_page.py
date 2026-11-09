@@ -5,7 +5,9 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton,
     QVBoxLayout, QWidget, QSpinBox, QLineEdit, QTextEdit,
+    QScrollArea, QSizePolicy,
 )
+from gui.theme import Palette, button_stylesheet
 from gui.widgets import UnitSpinBox
 
 
@@ -22,7 +24,9 @@ class KeyboardPage(QWidget):
         self._build_ui()
 
     def _build_ui(self):
-        root = QVBoxLayout(self)
+        inner = QWidget()
+        inner.setObjectName("pageInner")
+        root = QVBoxLayout(inner)
         root.setContentsMargins(24, 20, 24, 20)
         root.setSpacing(16)
 
@@ -40,7 +44,7 @@ class KeyboardPage(QWidget):
         status_layout = QHBoxLayout()
         status_layout.setSpacing(6)
         self.status_dot = QLabel("●")
-        self.status_dot.setStyleSheet("color: #52525b; font-size: 12px;")
+        self.status_dot.setStyleSheet(f"QLabel {{ color: {Palette.STOPPED}; font-size: 12px; }}")
         self.status_label = QLabel("就绪")
         self.status_label.setObjectName("fieldLabel")
         status_layout.addWidget(self.status_dot)
@@ -54,9 +58,9 @@ class KeyboardPage(QWidget):
 
         stats_row = QHBoxLayout()
         stats_row.setSpacing(12)
-        self._stat_keys = self._make_stat_card(stats_row, "已按键数", "0", "#ef4444")
-        self._stat_repeats = self._make_stat_card(stats_row, "循环次数", "0", "#06b6d4")
-        self._stat_errors = self._make_stat_card(stats_row, "错误数", "0", "#f97316")
+        self._stat_keys = self._make_stat_card(stats_row, "已按键数", "0", Palette.DANGER)
+        self._stat_repeats = self._make_stat_card(stats_row, "循环次数", "0", Palette.CYAN)
+        self._stat_errors = self._make_stat_card(stats_row, "错误数", "0", Palette.ORANGE)
         root.addLayout(stats_row)
 
         card = QFrame()
@@ -123,12 +127,12 @@ class KeyboardPage(QWidget):
         self.key_input.returnPressed.connect(lambda: self.addKeys.emit(self.key_input.text()))
         row4.addWidget(self.key_input, 1)
         self.add_key_btn = QPushButton("添加")
-        self.add_key_btn.setProperty("kind", "accent")
+        self.add_key_btn.setStyleSheet(button_stylesheet("accent"))
         self.add_key_btn.setFixedWidth(70)
         self.add_key_btn.clicked.connect(lambda: self.addKeys.emit(self.key_input.text()))
         row4.addWidget(self.add_key_btn)
         self.clear_key_btn = QPushButton("清空")
-        self.clear_key_btn.setProperty("kind", "danger")
+        self.clear_key_btn.setStyleSheet(button_stylesheet("danger"))
         self.clear_key_btn.setFixedWidth(70)
         self.clear_key_btn.clicked.connect(self.clearKeys.emit)
         row4.addWidget(self.clear_key_btn)
@@ -142,37 +146,39 @@ class KeyboardPage(QWidget):
         row5.addWidget(lbl6)
         self.sequence_label = QLabel("无")
         self.sequence_label.setObjectName("fieldLabel")
-        self.sequence_label.setStyleSheet("color: #a1a1aa; background: transparent;")
+        self.sequence_label.setStyleSheet(f"QLabel {{ color: {Palette.TEXT_MUTED}; background: transparent; }}")
         row5.addWidget(self.sequence_label, 1)
         cl.addLayout(row5)
         root.addWidget(card)
 
-        btn_layout = QHBoxLayout()
-        btn_layout.setSpacing(10)
+        action_bar = QFrame()
+        action_bar.setObjectName("actionBar")
+        action_layout = QHBoxLayout(action_bar)
+        action_layout.setContentsMargins(20, 12, 20, 12)
+        action_layout.setSpacing(10)
         self.start_btn = QPushButton("  ▶  开始模拟")
-        self.start_btn.setProperty("kind", "success")
+        self.start_btn.setStyleSheet(button_stylesheet("success"))
         self.start_btn.setMinimumHeight(38)
         self.start_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.start_btn.clicked.connect(self.startClicked.emit)
-        btn_layout.addWidget(self.start_btn)
+        action_layout.addWidget(self.start_btn)
         # 原代码里 pauseClicked 从未被发射：暂停只能靠“开始/暂停”按钮���
         # 而按钮文字在暂停态显示的是“继续”。这里补一个独立的暂停按钮，
         # 让暂停/继续各自有明确的入口。
         self.pause_btn = QPushButton("  ⏸  暂停")
-        self.pause_btn.setProperty("kind", "warning")
+        self.pause_btn.setStyleSheet(button_stylesheet("warning"))
         self.pause_btn.setMinimumHeight(38)
         self.pause_btn.setEnabled(False)
         self.pause_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.pause_btn.clicked.connect(self.pauseClicked.emit)
-        btn_layout.addWidget(self.pause_btn)
+        action_layout.addWidget(self.pause_btn)
         self.stop_btn = QPushButton("  ⏹  停止")
-        self.stop_btn.setProperty("kind", "danger")
+        self.stop_btn.setStyleSheet(button_stylesheet("danger"))
         self.stop_btn.setMinimumHeight(38)
         self.stop_btn.setEnabled(False)
         self.stop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.stop_btn.clicked.connect(self.stopClicked.emit)
-        btn_layout.addWidget(self.stop_btn)
-        root.addLayout(btn_layout)
+        action_layout.addWidget(self.stop_btn)
 
         log_card = QFrame()
         log_card.setObjectName("card")
@@ -188,6 +194,18 @@ class KeyboardPage(QWidget):
         log_layout.addWidget(self.log_text)
         root.addWidget(log_card, 1)
 
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setWidget(inner)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(scroll, 1)
+        outer.addWidget(action_bar)
+
     @staticmethod
     def _section(text):
         lbl = QLabel(text)
@@ -197,19 +215,22 @@ class KeyboardPage(QWidget):
     def _make_stat_card(self, parent, title, value, color):
         card = QFrame()
         card.setObjectName("statCard")
+        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        card.setStyleSheet(f"QFrame#statCard {{ border-left: 3px solid {color}; }}")
         layout = QVBoxLayout(card)
         layout.setSpacing(4)
+        layout.setContentsMargins(14, 12, 14, 12)
         t = QLabel(title)
         t.setObjectName("statTitle")
         layout.addWidget(t)
         v = QLabel(value)
         v.setObjectName("statValue")
-        v.setStyleSheet(f"color: {color};")
+        v.setStyleSheet(f"QLabel {{ color: {color}; }}")
         layout.addWidget(v)
         parent.addWidget(card)
         return v
 
-    def set_status(self, text, color="#52525b"):
+    def set_status(self, text, color=Palette.STOPPED):
         self.status_label.setText(text)
         self.status_dot.setStyleSheet(f"color: {color}; font-size: 12px;")
 
@@ -217,13 +238,13 @@ class KeyboardPage(QWidget):
         running = bool(running)
         if paused:
             self.start_btn.setText("  ▶  继续")
-            self.start_btn.setProperty("kind", "accent")
+            self.start_btn.setStyleSheet(button_stylesheet("accent"))
         elif running:
             self.start_btn.setText("  ⏸  暂停")
-            self.start_btn.setProperty("kind", "warning")
+            self.start_btn.setStyleSheet(button_stylesheet("warning"))
         else:
             self.start_btn.setText("  ▶  开始模拟")
-            self.start_btn.setProperty("kind", "success")
+            self.start_btn.setStyleSheet(button_stylesheet("success"))
         self.start_btn.style().unpolish(self.start_btn)
         self.start_btn.style().polish(self.start_btn)
         # 运行/暂停时保持开始按钮可用，用于暂停或继续

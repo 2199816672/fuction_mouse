@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""构建 Function Mouse 的一键安装程序（端到端）。
+
+用法：
+    python build_installer.py                # 重新打包 exe + 编译 setup.exe
+    python build_installer.py --skip-exe     # 复用最近一次构建的程序目录，只编译安装包
+    python build_installer.py --portable     # 额外生成免安装 zip
+
+输出：
+    dist/installer/FunctionMouse-Setup-v<版本>.exe
+    dist/installer/FunctionMouse-v<版本>-win64.zip（仅 --portable）
+
+版本号唯一来源是 core/config.py 的 APP_VERSION，安装脚本通过
+ISCC 的 /dMyAppVersion 注入，避免多处硬编码不同步。
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+DIST_APP = ROOT / "dist" / "FunctionMouse"
+OUT_DIR = ROOT / "dist" / "installer"
+ISS = ROOT / "installer.iss"
+ISL = ROOT / "packaging" / "ChineseSimplified.isl"
+
+
+def read_version() -> str:
+    text = (ROOT / "core" / "config.py").read_text(encoding="utf-8")
+    match = re.search(r'^APP_VERSION\s*=\s*["\']([^"\']+)["\']', text, re.M)
+    if not match:
+        raise RuntimeError("无法从 core/config.py 读取 APP_VERSION")
+    return match.group(1)
+
+
+def ensure_utf8_bom() -> None:
+    """Inno Setup 需要 BOM 才能正确解析含中文的脚本 / 语言包。"""
+    for path in (ISS, ISL):
+        data = path.read_bytes()
+        if not data.startswith(b"\xef\xbb\xbf"):
+            path.write_bytes(b"\xef\xbb\xbf" + data)
+            print(f"已为 {path.name} 补上 UTF-8 BOM")
+
+
+def latest_staging_app() -> Path:
+    """找到最近一次构建出的程序目录，供 --skip-exe 复用。"""
+    candidates = [
+        p for p in ROOT.glob("dist/staging_*/FunctionMouse")
+        if (p / "FunctionMouse.exe").is_file()
+    ]
+    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    return candidates[0] if candidates else DIST_APP
+
+
+def find_iscc() -> str:
+    env = os.environ.get("ISCC")
+    if env and Path(env).is_file():
+        return env
+    found = shutil.which("ISCC") or shutil.which("iscc")
+    if found:
+        return found
+    candidates = []
+    for var in ("LOCALAPPDATA", "ProgramFiles(x86)", "ProgramFiles"):
+        base = os.environ.get(var)
+        if base:
+            candidates.append(Path(base) / "Programs" / "Inno Setup 6" / "ISCC.exe")
+            candidates.append(Path(base) / "Inno Setup 6" / "ISCC.exe")
+    candidates += [
+        Path("C:/Program Files (x86)/Inno Setup 6/ISCC.exe"),
+        Path("C:/Program Files/Inno Setup 6/ISCC.exe"),
+        Path("C:/Program Files (x86)/Inno Setup 5/ISCC.exe"),
+    ]
+    for path in candidates:
+        if path.is_file():
+            return str(path)
+    raise RuntimeError(
+        "未找到 Inno Setup 编译器 ISCC.exe。请先安装：\n"
+        "  winget install --id JRSoftware.InnoSetup -e\n"
+        "或设置环境变量 ISCC 指向 ISCC.exe。"
+    )
+
+
+def build_exe() -> Path:
+    # 每次用全新的暂存目录，天然不会混入上次运行生成的 config.json / records，
+    # 也不需要删除任何旧产物（批量删除在受控环境下会被拦截）。
+    stage = ROOT / "dist" / f"staging_{time.strftime('%Y%m%d_%H%M%S')}"
+    stage.mkdir(parents=True, exist_ok=True)
+    print(f"暂存目录: {stage}", flush=True)
+    print("正在用 PyInstaller 打包程序，请稍候……", flush=True)
+    subprocess.run(
+        [sys.executable, "build_exe.py", "--distpath", str(stage)],
+        cwd=ROOT, check=True,
+    )
+    app_dir = stage / "FunctionMouse"
+    exe = app_dir / "FunctionMouse.exe"
+    if not exe.is_file():
+        raise RuntimeError(f"打包结束但没有找到 {exe}")
+    print(f"程序目录: {app_dir}")
+    return app_dir
+
+
+def build_setup(version: str, iscc: str, app_dir: Path) -> Path:
+    ensure_utf8_bom()
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    name = f"FunctionMouse-Setup-v{version}"
+    cmd = [
+        iscc,
+        f"/dMyAppVersion={version}",
+        f"/dSourceDir={app_dir}",
+        f"/O{OUT_DIR}",
+        f"/F{name}",
+        str(ISS),
+    ]
+    print("正在编译安装程序……", flush=True)
+    result = subprocess.run(cmd, cwd=ROOT)
+    if result.returncode != 0:
+        raise RuntimeError(f"ISCC 编译失败，退出码 {result.returncode}")
+    setup = OUT_DIR / f"{name}.exe"
+    if not setup.is_file():
+        raise RuntimeError(f"编译结束但没有找到 {setup}")
+    return setup
+
+
+def build_portable(version: str, app_dir: Path) -> Path:
+    zip_path = OUT_DIR / f"FunctionMouse-v{version}-win64.zip"
+    print("正在生成免安装 zip（可能需要一两分钟）……", flush=True)
+    shutil.make_archive(
+        str(zip_path.with_suffix("")), "zip",
+        root_dir=str(app_dir.parent), base_dir=app_dir.name,
+    )
+    return zip_path
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="构建 Function Mouse 安装程序")
+    parser.add_argument("--skip-exe", action="store_true",
+                        help="复用已有 dist/FunctionMouse，跳过 PyInstaller")
+    parser.add_argument("--portable", action="store_true",
+                        help="额外生成免安装 zip")
+    args = parser.parse_args()
+
+    version = read_version()
+    iscc = find_iscc()
+    print(f"版本 v{version} | ISCC: {iscc}")
+
+    if args.skip_exe:
+        app_dir = latest_staging_app()
+        if not (app_dir / "FunctionMouse.exe").is_file():
+            raise RuntimeError(
+                "--skip-exe 但找不到可复用的程序目录，请先运行一次完整构建"
+            )
+        print(f"复用已有程序目录: {app_dir}")
+    else:
+        app_dir = build_exe()
+
+    setup = build_setup(version, iscc, app_dir)
+    print(f"安装包: {setup} ({setup.stat().st_size / 1024 / 1024:.1f} MB)")
+
+    if args.portable:
+        zip_path = build_portable(version, app_dir)
+        print(f"便携包: {zip_path} ({zip_path.stat().st_size / 1024 / 1024:.1f} MB)")
+
+    print("构建完成。")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        print(f"构建失败: {exc}", file=sys.stderr)
+        raise SystemExit(1)

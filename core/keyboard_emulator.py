@@ -9,6 +9,18 @@ from typing import Optional, Callable, List
 _ULONG_PTR = ctypes.c_ulonglong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_ulong
 
 
+# 与 window_capture.py 保持一致：显式声明 Win32 函数原型，64 位下才能正确处理
+# 参数；否则 VkKeyScanW / SendInput 等按默认 c_int 转换会出问题。
+_user32 = ctypes.WinDLL("user32", use_last_error=True)
+_user32.VkKeyScanW.argtypes = [ctypes.wintypes.WCHAR]
+_user32.VkKeyScanW.restype = ctypes.c_short
+_user32.keybd_event.argtypes = [
+    ctypes.wintypes.BYTE, ctypes.wintypes.BYTE,
+    ctypes.wintypes.DWORD, _ULONG_PTR,
+]
+_user32.keybd_event.restype = None
+
+
 class _MOUSEINPUT(ctypes.Structure):
     _fields_ = [
         ("dx", ctypes.wintypes.LONG),
@@ -47,6 +59,13 @@ class _INPUT(ctypes.Structure):
     _fields_ = [("type", ctypes.wintypes.DWORD), ("u", _INPUTUNION)]
 
 
+# SendInput 的原型引用了上面的 _INPUT 结构，必须在结构定义之后声明。
+_user32.SendInput.argtypes = [
+    ctypes.wintypes.UINT, ctypes.POINTER(_INPUT), ctypes.c_int,
+]
+_user32.SendInput.restype = ctypes.wintypes.UINT
+
+
 def send_unicode_char(ch):
     """通过 SendInput 输入任意 Unicode 字符（中文、符号等）。"""
     code = ord(ch)
@@ -65,7 +84,7 @@ def send_unicode_char(ch):
     for index, (vk, scan, flags) in enumerate(events):
         inputs[index].type = 1
         inputs[index].ki = _KEYBDINPUT(vk, scan, flags, 0, 0)
-    sent = ctypes.windll.user32.SendInput(
+    sent = _user32.SendInput(
         len(events), inputs, ctypes.sizeof(_INPUT)
     )
     return sent == len(events)
@@ -185,7 +204,7 @@ class KeyboardEmulator:
             # 需要 Shift 才能打出的 ASCII 符号（! @ # 等）必须用虚拟键，
             # Unicode 直输在部分游戏 / 老程序里无效。
             char = raw.lower()
-            vk = ctypes.windll.user32.VkKeyScanW(ctypes.c_wchar(char))
+            vk = _user32.VkKeyScanW(ctypes.c_wchar(char))
             needs_shift = vk not in (-1, 0xFFFF) and bool((vk >> 8) & 0x01)
             if not (key.isascii() and needs_shift):
                 self._sequence.append(
@@ -228,7 +247,7 @@ class KeyboardEmulator:
         if key in self.KEY_MAP:
             return self.KEY_MAP[key], False
         if len(key) == 1:
-            vk = ctypes.windll.user32.VkKeyScanW(ctypes.c_wchar(key))
+            vk = _user32.VkKeyScanW(ctypes.c_wchar(key))
             if vk not in (-1, 0xFFFF):
                 return vk & 0xFF, bool((vk >> 8) & 0x01)
             if key.isascii() and key.isalnum():
@@ -240,12 +259,12 @@ class KeyboardEmulator:
         return raw in ("shift", "lshift", "rshift")
 
     def _press_key(self, vk):
-        user32 = ctypes.windll.user32
+        user32 = _user32
         user32.keybd_event(vk, 0, 0, 0)
         self._pressed_keys.add(vk)
 
     def _release_key(self, vk):
-        user32 = ctypes.windll.user32
+        user32 = _user32
         user32.keybd_event(vk, 0, 0x0002, 0)
         self._pressed_keys.discard(vk)
 
@@ -300,6 +319,9 @@ class KeyboardEmulator:
             return
         self._stop_event.set()
         self._pause_event.clear()
+        # 递增 run_id，让工作线程的 finally 跳过收尾：否则主线程已经做过
+        # 释放 + 状态通知，线程又重复一遍，还会把"被中止"谎报成"完成"。
+        self._run_id += 1
         # 与连点器相同：先等工作线程退出再松键，避免它恰好在线程停止后
         # 才完成一次 keybd_event 按下，导致按键卡住。
         thread = self._thread
@@ -308,7 +330,10 @@ class KeyboardEmulator:
             and thread.is_alive()
             and thread is not threading.current_thread()
         ):
-            thread.join(0.3)
+            for _ in range(10):
+                thread.join(0.1)
+                if not thread.is_alive():
+                    break
         self._release_pressed()
         self._held_down.clear()
         self._transient_shift = False
@@ -343,6 +368,8 @@ class KeyboardEmulator:
                 run_id is not None and run_id != self._run_id
             )
 
+        failed = False
+        completed = False
         try:
             sequence = list(self.active_sequence())
             for rep in range(self._repeat):
@@ -367,7 +394,8 @@ class KeyboardEmulator:
                                 "部分字符发送失败，目标窗口可能以管理员权限运行",
                             )
                         self._key_count += 1
-                        time.sleep(duration)
+                        # 用可中断等待，stop() 时线程能立刻醒来而不是睡满 duration
+                        self._stop_event.wait(duration)
                         continue
 
                     key = item.get("key", "")
@@ -405,7 +433,7 @@ class KeyboardEmulator:
                             self._press_key(self._SHIFT_VK)
                             self._transient_shift = True
                         self._press_key(vk)
-                        time.sleep(duration)
+                        self._stop_event.wait(duration)
                         self._release_key(vk)
                         if shift:
                             self._release_key(self._SHIFT_VK)
@@ -417,14 +445,17 @@ class KeyboardEmulator:
                     wait = self._interval_ms / 1000.0
                     if action == "press":
                         wait = max(0.0, wait - duration)
-                    time.sleep(wait)
+                    if wait > 0:
+                        self._stop_event.wait(wait)
 
                 if stopped():
                     break
                 self._completed_repeats += 1
                 if rep < self._repeat - 1:
-                    time.sleep(0.1)
+                    self._stop_event.wait(0.1)
+            completed = not stopped()
         except Exception as exc:
+            failed = True
             import logging
             logging.error(f"键盘模拟异常: {exc}")
             self._log(f"键盘模拟异常: {exc}")
@@ -434,4 +465,10 @@ class KeyboardEmulator:
                 self._held_down.clear()
                 self._state = KeyboardState.IDLE
                 self._notify_state()
-                self._log(f"键盘模拟完成 | 共 {self._key_count} 次按键 | 循环 {self._completed_repeats} 次")
+                stats = f"共 {self._key_count} 次按键 | 循环 {self._completed_repeats} 次"
+                if failed:
+                    self._log(f"键盘模拟异常终止 | {stats}")
+                elif not completed:
+                    self._log(f"键盘模拟已停止 | {stats}")
+                else:
+                    self._log(f"键盘模拟完成 | {stats}")

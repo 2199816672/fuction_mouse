@@ -5,6 +5,8 @@ from PySide6.QtCore import Qt, QRect, QRectF, QSize
 from PySide6.QtGui import QPainter, QPen, QColor, QFontMetrics
 from PySide6.QtWidgets import QCheckBox, QLabel, QSpinBox
 
+from gui.theme import Palette
+
 
 class UnitSpinBox(QSpinBox):
     """数值输入框：单位固定在右侧显示，只是装饰，无法被选中或修改。
@@ -25,7 +27,7 @@ class UnitSpinBox(QSpinBox):
             Qt.WidgetAttribute.WA_TransparentForMouseEvents, True
         )
         self._unit_label.setStyleSheet(
-            "background: transparent; color: #8b8b93;"
+            f"QLabel {{ background: transparent; color: {Palette.TEXT_MUTED}; }}"
         )
         # 单位宽度依赖字体，而字体通常由全局样式表在控件 show 之后才生效；
         # 这里先按当前字体测一次，之后在 showEvent / changeEvent 里重新校正。
@@ -98,16 +100,16 @@ class FlatCheckBox(QCheckBox):
         super().__init__(text, parent)
         self.setFixedHeight(28)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setStyleSheet("background: transparent; border: none;")
+        self.setStyleSheet("QCheckBox { background: transparent; border: none; }")
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         enabled = self.isEnabled()
-        accent = QColor("#3b82f6") if enabled else QColor("#3f3f46")
-        border = QColor("#52525b") if enabled else QColor("#3f3f46")
-        text_color = QColor("#e4e4e7") if enabled else QColor("#6b6b73")
+        accent = QColor(Palette.ACCENT) if enabled else QColor(Palette.BORDER_STRONG)
+        border = QColor(Palette.BORDER_STRONG) if enabled else QColor(Palette.BORDER)
+        text_color = QColor(Palette.TEXT) if enabled else QColor(Palette.TEXT_DISABLED)
 
         size = 16
         y = (self.height() - size) // 2
@@ -115,7 +117,7 @@ class FlatCheckBox(QCheckBox):
 
         if self.isChecked():
             p.setPen(QPen(accent, 1.5))
-            p.setBrush(QColor("#161618"))
+            p.setBrush(QColor(Palette.BG_INPUT))
             p.drawRoundedRect(QRectF(indicator), 3.5, 3.5)
             pen = QPen(accent, 1.8, Qt.PenStyle.SolidLine,
                        Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
@@ -126,7 +128,7 @@ class FlatCheckBox(QCheckBox):
                        indicator.x() + 13, indicator.y() + 4)
         else:
             p.setPen(QPen(border, 1))
-            p.setBrush(QColor("#161618"))
+            p.setBrush(QColor(Palette.BG_INPUT))
             p.drawRoundedRect(QRectF(indicator), 3.5, 3.5)
 
         p.setPen(text_color)

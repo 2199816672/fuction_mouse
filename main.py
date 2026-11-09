@@ -47,7 +47,10 @@ def main():
 
     window = MainWindow()
     if start_minimized:
-        QTimer.singleShot(0, window.hide)
+        # 先 show 再按需隐藏：托盘不可用时窗口必须留在任务栏，否则用户
+        # 既看不到窗口也看不到托盘图标，只能去任务管理器结束进程。
+        window.show()
+        QTimer.singleShot(0, window._minimize_to_tray)
     else:
         window.show()
 

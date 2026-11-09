@@ -1,4 +1,4 @@
-# Function Mouse v1.1.0
+# Function Mouse v1.2.0
 
 多功能鼠标自动化工具，基于 Python + PySide6 + Fluent Widgets 构建。
 
@@ -90,6 +90,16 @@ models/ocr/custom_*/       # 通过“导入本地模型”复制进来的模型
 
 ## 更新日志
 
+### v1.2.0
+- **新增一键安装程序**：`FunctionMouse-Setup-v1.2.0.exe`，双击安装、自动创建开始菜单与可选桌面快捷方式；相同 AppId 覆盖升级会保留配置、模板和录像，卸载时自动清理开机自启项
+- **界面重做**：统一深色设计系统（分层配色、渐变卡片、胶囊徽标、固定底部操作栏），左侧导航展开显示图标+文字；修复统计卡彩色竖线穿透文字、页头徽标消失、主按钮被挤出首屏、识图页横向裁切等问题
+- **修复 F9 / F11 快捷键跨线程操作界面**：`keyboard` 库的回调改为经 Qt 信号回到 GUI 线程，消除随机崩溃 / 花屏风险
+- **修复安装到只读目录时启动崩溃**：自动探测安装目录可写性，不可写时把配置 / 模板 / 录像改存到 `%LOCALAPPDATA%\FunctionMouse`
+- **修复连点器「按住」模式停止后鼠标键永久卡住**：按 run token 记录按键归属，工作线程与主线程都能安全补发抬起
+- **修复回放与键盘模拟的异常收尾**：异常被吞后不再谎报「完成」；损坏录像里的 `inf` 时间戳不再让整份录像无法回放；录像保存改为原子写入
+- 修复 `config.json` 布尔值混入数字字段（会把点击间隔变成 1ms）、开机自启设置未写盘、全局防抖吞掉不同功能的快捷键、自动检查更新每次启动都弹提示等问题
+- 新增 `tests/test_regression_v120.py`（27 项断言），覆盖上述修复且全程不产生真实鼠标 / 键盘副作用
+
 ### v1.1.0
 - **提供免安装 Windows 可执行版**：Release 压缩包解压后双击 `FunctionMouse.exe` 即可运行，无需安装 Python
 - **新增「像素点」识别任务**：在窗口截图上直接点击取色，用「相对坐标 + RGB 容差」判断画面，支持全部满足 / 任一满足，适合按钮亮起、血条颜色等稳定色块
@@ -115,38 +125,56 @@ models/ocr/custom_*/       # 通过“导入本地模型”复制进来的模型
 
 ## 下载与运行
 
-### 方式一：Windows 可执行版（推荐）
+### 方式一：一键安装版（推荐）
 
-1. 在 [Releases](https://github.com/2199816672/fuction_mouse/releases) 下载 `FunctionMouse-v1.1.0-win64.zip`
-2. 解压到任意目录（请先解压，不要直接在压缩包里双击）
-3. 双击 `FunctionMouse.exe` 启动，无需安装 Python
+1. 在 [Releases](https://github.com/2199816672/fuction_mouse/releases) 下载 `FunctionMouse-Setup-v1.2.0.exe`
+2. 双击运行，按向导下一步即可；默认装到 `%LOCALAPPDATA%\Programs\FunctionMouse`，**不需要管理员权限**
+3. 开始菜单会出现「Function Mouse」，可在向导中勾选创建桌面快捷方式
 
+升级与卸载：
+
+- **升级**：直接运行新版本安装包即可，会自动识别已安装版本并覆盖；**配置、快捷键、识别任务、模板和录像都会保留**（安装程序会自动提示关闭正在运行的旧版本）
+- **卸载**：Windows 设置 → 应用 → 安装的应用 → Function Mouse；卸载会清掉开机自启项，但**保留用户数据目录**，重装后可继续使用
+- 静默安装（批量部署）：`FunctionMouse-Setup-v1.2.0.exe /VERYSILENT /NORESTART`
+
+> 程序数据（`config.json`、`templates`、`records`、`models`）保存在安装目录；若装到 `C:\Program Files` 等只读位置，会自动改存到 `%LOCALAPPDATA%\FunctionMouse`。
 > 首次启动可能需要几秒；如果 Windows 提示「已保护你的电脑」，点「更多信息 → 仍要运行」。
-> 配置、模板和录像会保存在 exe 同目录下。
 
-### 方式二：源码运行
+### 方式二：免安装便携版
+
+下载 `FunctionMouse-v1.2.0-win64.zip`，解压到任意目录后双击 `FunctionMouse.exe`。**请先解压**，`_internal` 文件夹必须与 exe 放在一起；配置、模板和录像保存在 exe 同目录。
+
+> 从便携版切换到安装版时，如需保留旧数据，把原目录的 `config.json`、`templates\`、`records\` 复制到安装目录即可。
+
+### 方式三：源码运行
 
 ```bash
 pip install -r requirements.txt
 python main.py
 ```
 
-### 自行打包 exe
+### 自行打包
 
 ```bash
-build_exe.bat
+build_installer.bat            # 一键安装程序（推荐，需要 Inno Setup 6）
+build_exe.bat                  # 仅生成免安装目录
 ```
 
-生成结果在 `dist\FunctionMouse\FunctionMouse.exe`，整个 `dist\FunctionMouse` 文件夹压缩后即可分发。
+`build_installer.bat` 先用 PyInstaller 生成 `dist\FunctionMouse`，再用 Inno Setup 编译出 `dist\installer\FunctionMouse-Setup-v1.2.0.exe`。Inno Setup 6 可用 `winget install --id JRSoftware.InnoSetup -e` 安装。版本号只写在 `core/config.py`，构建脚本会自动注入安装脚本。
+
+```bash
+python build_installer.py --portable     # 同时生成免安装 zip
+python build_installer.py --skip-exe     # 复用已有程序目录，只重新编译安装包
+```
 
 ## 测试
 
 ```bash
-# 真实环境功能测试（创建本进程真实窗口验证截图/后台点击/单实例锁，安全无副作用）
-python tests/test_live_functional.py
+python tests/test_live_functional.py        # 真实 Win32 环境功能测试（24 项）
+python tests/test_regression_v120.py        # v1.2.0 缺陷回归（27 项，无输入副作用）
 ```
 
-测试使用临时配置目录，不会修改 `config.json`，覆盖窗口截图、后台点击（含双击 / 长按 / 子窗口）、单实例锁等真实 Win32 调用，共 24 项用例。
+`test_live_functional.py` 使用临时配置目录，不会修改 `config.json`，覆盖窗口截图、后台点击（含双击 / 长按 / 子窗口）、单实例锁等真实 Win32 调用。`test_regression_v120.py` 用桩替换所有模拟输入，验证状态机、配置容错、回放与 GUI 冒烟，全程不会移动鼠标或按键。
 
 ## 依赖
 
@@ -165,12 +193,21 @@ python tests/test_live_functional.py
 
 ```
 mouse_auto/
-├ main.py                 # 程序入口
-├ build_exe.bat           # 打包 Windows 可执行程序
+├ main.py                 # 程序入口（单实例锁 / 主题 / 启动）
+├ build_exe.bat           # 打包免安装程序目录
+├ build_exe.py            # PyInstaller 打包逻辑
+├ build_installer.bat     # 一键生成安装程序
+├ build_installer.py      # 端到端构建（打包 exe + 编译 setup.exe）
+├ installer.iss           # Inno Setup 安装脚本
 ├ config.json             # 配置文件（运行后自动生成）
 ├ requirements.txt        # 依赖列表
 ├ tests/
-│  └── test_live_functional.py  # 真实环境功能测试
+│  ├── test_live_functional.py   # 真实 Win32 环境功能测试
+│  └── test_regression_v120.py   # 缺陷回归测试（无输入副作用）
+├ packaging/
+│  ├── 使用说明.txt        # 随程序分发的说明
+│  ├── ChineseSimplified.isl     # 安装包简体中文语言包（MIT）
+│  └── ChineseSimplified.LICENSE.txt
 ├ core/
 │  ├── clicker.py         # 鼠标点击（单击/双击/按住/固定位置）
 │  ├── image_matcher.py   # 后台窗口多任务识图
@@ -178,7 +215,7 @@ mouse_auto/
 │  ├── ocr_models.py      # OCR 模型检测 / 下载 / 导入
 │  ├── recorder.py        # 录制回放
 │  ├── keyboard_emulator.py  # 键盘模拟
-│  └── config.py          # 配置管理
+│  └── config.py          # 配置管理 / 版本号 / 数据目录
 ├ gui/
 │  ├── main_window.py     # 主窗口
 │  ├── clicker_page.py    # 连点器页面
@@ -186,7 +223,8 @@ mouse_auto/
 │  ├── recorder_page.py   # 录制回放页面
 │  ├── keyboard_page.py   # 键盘模拟页面
 │  ├── settings_page.py   # 设置页面
-│  └── theme.py           # Fluent Design 暗色主题
+│  ├── widgets.py         # 自绘控件
+│  └── theme.py           # 深色设计系统 / 全局 QSS
 ├ assets/
 │  ├── icons.png          # 应用图标
 │  ├── icons.ico          # exe 图标

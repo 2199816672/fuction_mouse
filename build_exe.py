@@ -14,6 +14,7 @@
 - OCR 模型文件不打包，用户可在程序里自动下载或手动导入；
 - 只复制 RapidOCR 的 config.yaml / default_models.yaml 两个配置文件。
 """
+import argparse
 import shutil
 import subprocess
 import sys
@@ -23,6 +24,11 @@ ROOT = Path(__file__).resolve().parent
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="打包 Function Mouse 免安装程序目录")
+    parser.add_argument("--distpath", default=None,
+                        help="PyInstaller 输出父目录（默认 dist），用于构建安装程序时使用独立暂存目录")
+    args = parser.parse_args()
+
     try:
         import rapidocr
     except ImportError:
@@ -78,6 +84,8 @@ def main() -> int:
     ):
         cmd.extend(["--exclude-module", module])
 
+    if args.distpath:
+        cmd.extend(["--distpath", str(Path(args.distpath).resolve())])
     cmd.append("main.py")
 
     print("正在打包，请稍候……")
@@ -86,7 +94,8 @@ def main() -> int:
         print("打包失败。")
         return result.returncode
 
-    exe = ROOT / "dist" / "FunctionMouse" / "FunctionMouse.exe"
+    dist_root = Path(args.distpath).resolve() if args.distpath else ROOT / "dist"
+    exe = dist_root / "FunctionMouse" / "FunctionMouse.exe"
     if not exe.is_file():
         print(f"打包结束但没有找到 {exe}")
         return 1

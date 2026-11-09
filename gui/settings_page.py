@@ -6,21 +6,35 @@ import os
 import logging
 import threading
 import winreg
-from PySide6.QtCore import Qt, Signal, QThread
+from PySide6.QtCore import Qt, Signal, QThread, QEvent
 from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMessageBox,
-    QProgressBar, QPushButton, QVBoxLayout, QWidget, QTextEdit, QScrollArea,
+    QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QMessageBox, QProgressBar, QPushButton, QVBoxLayout, QWidget, QTextEdit,
+    QScrollArea,
 )
 
 APP_NAME = "Function Mouse"
 AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 from core import ocr_models
-from gui.theme import Palette
+from core.config import APP_VERSION
+from gui.theme import Palette, button_stylesheet
 from gui.widgets import FlatCheckBox
 
 OCR_AUTO_LABEL = "自动（RapidOCR 默认）"
 OCR_CUSTOM_LABEL = "自定义（本地导入）"
+
+# 搜索框获得 / 失去焦点时的外框样式（运行时切换，不依赖 qfluentwidgets 焦点态）
+_SEARCH_NORMAL = (
+    f"QFrame#searchBox {{ background: {Palette.BG_INPUT}; "
+    f"border: 1px solid {Palette.BORDER}; border-radius: 10px; "
+    f"padding: 4px 10px; }}"
+)
+_SEARCH_FOCUS = (
+    f"QFrame#searchBox {{ background: {Palette.SURFACE}; "
+    f"border: 1px solid {Palette.ACCENT}; border-radius: 10px; "
+    f"padding: 4px 10px; }}"
+)
 
 
 class _OCRDownloadWorker(QThread):
@@ -121,156 +135,320 @@ class SettingsPage(QWidget):
         self._ocr_busy = False
         self._suppress_ocr_change = False
         self._shutting_down = False
+        # 前端布局 / 搜索 / 导航状态
+        self._search_rows = []   # (控件, 所属卡片, 关键词)
+        self._all_cards = []     # 所有参与搜索显隐的卡片
+        self._nav_items = []     # (导航按钮, 目标卡片)
+        self._nav_spec = []      # (分类名, 卡片)
+        self._current_card = None
+        self._scroll = None
+        self._search_box = None
+        self._search_edit = None
+        self._no_results = None
         self._build_ui()
 
     def _build_ui(self):
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        # ── 顶部栏：标题 + 搜索 ──
+        outer.addWidget(self._build_top_bar())
+
+        # ── 卡片（按导航顺序构建）──
+        general_card, gc = self._make_card("通用设置")
+        self._current_card = general_card
+        self._add_switch_row(gc, "close_to_tray", "关闭时最小化到托盘",
+                             "关闭窗口后程序将在系统托盘中继续运行")
+        self._add_switch_row(gc, "auto_start_boot", "开机自启动",
+                             "系统启动时自动运行 Function Mouse（写入注册表）")
+        self._add_switch_row(gc, "auto_check_update", "自动检测更新",
+                             "启动时自动检查是否有新版本")
+
+        ocr_card = self._build_ocr_card()
+
+        hotkey_card, hc = self._make_card("快捷键（按功能）")
+        self._current_card = hotkey_card
+        mouse_opt = ["鼠标中键"]
+        self._add_combo_row(hc, "hk_clicker", "连点器 开始/暂停", ["F6", "F5", "F7", "F10", "F11"] + mouse_opt)
+        self._add_combo_row(hc, "hk_matcher", "识图点击 开始/暂停", ["F7", "F5", "F6", "F10", "F11"] + mouse_opt)
+        self._add_combo_row(hc, "hk_recorder", "录制回放 开始/暂停", ["F5", "F6", "F7", "F10", "F11"] + mouse_opt)
+        self._add_combo_row(hc, "hk_keyboard", "键盘模拟 开始/暂停", ["F10", "F5", "F6", "F7", "F11"] + mouse_opt)
+        self._add_combo_row(hc, "hk_stop", "紧急停止（所有功能）", ["F8", "F3", "F9", "F12", "Esc"] + mouse_opt)
+        self._add_combo_row(hc, "hk_capture_pos", "捕获光标坐标（连点器固定位置）", ["F9", "F2", "F4", "F12", "禁用"])
+        self._add_combo_row(hc, "hk_jump_pos", "光标跳转到固定位置", ["F11", "F2", "F4", "F12", "禁用"])
+
+        self.hotkey_warning = QLabel("")
+        self.hotkey_warning.setObjectName("caption")
+        self.hotkey_warning.setStyleSheet(f"QLabel {{ color: {Palette.DANGER}; background: transparent; }}")
+        self.hotkey_warning.setWordWrap(True)
+        self.hotkey_warning.hide()
+        hc.addWidget(self.hotkey_warning)
+
+        log_card, lc = self._make_card("日志设置")
+        self._current_card = log_card
+        self._add_combo_row(lc, "log_max_lines", "最大日志行数",
+                            ["200", "500", "1000", "2000", "5000"])
+
+        about_card, ac = self._make_card("关于")
+        about_row = QHBoxLayout()
+        about_row.setSpacing(12)
+        self.about_btn = QPushButton("  关于 Function Mouse")
+        self.about_btn.setStyleSheet(button_stylesheet("ghost"))
+        self.about_btn.setMinimumHeight(38)
+        self.about_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.about_btn.clicked.connect(self.openAbout.emit)
+        about_row.addWidget(self.about_btn, 1)
+        self.update_btn = QPushButton("  检查更新")
+        self.update_btn.setStyleSheet(button_stylesheet("accent"))
+        self.update_btn.setMinimumHeight(38)
+        self.update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_btn.clicked.connect(self.checkUpdate.emit)
+        about_row.addWidget(self.update_btn, 1)
+        ac.addLayout(about_row)
+        self._search_rows.append(
+            (about_card, about_card, "关于 关于 function mouse 检查更新 更新 版本".lower()))
+
+        # 导航规格（分类名 → 卡片）
+        self._nav_spec = [
+            ("通用", general_card),
+            ("文字识别", ocr_card),
+            ("快捷键", hotkey_card),
+            ("日志", log_card),
+            ("关于", about_card),
+        ]
+
+        # ── 导航（左侧）──
+        nav = self._build_nav()
+
+        # ── 滚动内容（右侧）──
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setStyleSheet("QScrollArea { border: none; background: transparent; }")
+        self._scroll = scroll
 
         container = QWidget()
-        container.setStyleSheet("background: transparent;")
-        root = QVBoxLayout(container)
-        root.setContentsMargins(24, 20, 24, 20)
-        root.setSpacing(16)
+        container.setObjectName("pageInner")
+        content = QVBoxLayout(container)
+        content.setContentsMargins(20, 8, 20, 16)
+        content.setSpacing(16)
+        content.addWidget(general_card)
+        content.addWidget(ocr_card)
+        content.addWidget(hotkey_card)
+        content.addWidget(log_card)
+        content.addWidget(about_card)
 
-        header = QVBoxLayout()
-        header.setSpacing(6)
-        top_row = QHBoxLayout()
-        top_row.setSpacing(12)
-        title = QLabel("设置")
-        title.setObjectName("pageTitle")
-        top_row.addWidget(title)
-        self.badge = QLabel("SETTINGS")
-        self.badge.setObjectName("badge")
-        top_row.addWidget(self.badge)
-        top_row.addStretch(1)
-        self.version_label = QLabel("v1.1.0")
-        self.version_label.setStyleSheet(
-            "color: #52525b; font-size: 13px; background: transparent;")
-        top_row.addWidget(self.version_label)
-        header.addLayout(top_row)
-        subtitle = QLabel("应用配置与偏好设置")
-        subtitle.setObjectName("pageSubtitle")
-        header.addWidget(subtitle)
-        root.addLayout(header)
+        self._no_results = QLabel("未找到匹配的设置项")
+        self._no_results.setObjectName("caption")
+        self._no_results.setAlignment(Qt.AlignCenter)
+        self._no_results.hide()
+        content.addWidget(self._no_results)
 
-        card1 = QFrame()
-        card1.setObjectName("card")
-        c1 = QVBoxLayout(card1)
-        c1.setContentsMargins(20, 16, 20, 16)
-        c1.setSpacing(4)
-        c1.addWidget(self._section("通用设置"))
-
-        self._add_switch_row(c1, "close_to_tray", "关闭时最小化到托盘",
-                             "关闭窗口后程序将在系统托盘中继续运行")
-        self._add_switch_row(c1, "auto_start_boot", "开机自启动",
-                             "系统启动时自动运行 Function Mouse（写入注册表）")
-        self._add_switch_row(c1, "auto_check_update", "自动检测更新",
-                             "启动时自动检查是否有新版本")
-
-        root.addWidget(card1)
-
-        root.addWidget(self._build_ocr_card())
-
-        card2 = QFrame()
-        card2.setObjectName("card")
-        c2 = QVBoxLayout(card2)
-        c2.setContentsMargins(20, 16, 20, 16)
-        c2.setSpacing(4)
-        c2.addWidget(self._section("快捷键（按功能）"))
-
-        mouse_opt = ["鼠标中键"]
-        self._add_combo_row(c2, "hk_clicker", "连点器 开始/暂停", ["F6", "F5", "F7", "F10", "F11"] + mouse_opt)
-        self._add_combo_row(c2, "hk_matcher", "识图点击 开始/暂停", ["F7", "F5", "F6", "F10", "F11"] + mouse_opt)
-        self._add_combo_row(c2, "hk_recorder", "录制回放 开始/暂停", ["F5", "F6", "F7", "F10", "F11"] + mouse_opt)
-        self._add_combo_row(c2, "hk_keyboard", "键盘模拟 开始/暂停", ["F10", "F5", "F6", "F7", "F11"] + mouse_opt)
-        self._add_combo_row(c2, "hk_stop", "紧急停止（所有功能）", ["F8", "F3", "F9", "F12", "Esc"] + mouse_opt)
-        self._add_combo_row(c2, "hk_capture_pos", "捕获光标坐标（连点器固定位置）", ["F9", "F2", "F4", "F12", "禁用"])
-        self._add_combo_row(c2, "hk_jump_pos", "光标跳转到固定位置", ["F11", "F2", "F4", "F12", "禁用"])
-
-        self.hotkey_warning = QLabel("")
-        self.hotkey_warning.setObjectName("caption")
-        self.hotkey_warning.setStyleSheet("color: #dc2626; background: transparent;")
-        self.hotkey_warning.setWordWrap(True)
-        self.hotkey_warning.hide()
-        c2.addWidget(self.hotkey_warning)
-
-        root.addWidget(card2)
-
-        card3 = QFrame()
-        card3.setObjectName("card")
-        c3 = QVBoxLayout(card3)
-        c3.setContentsMargins(20, 16, 20, 16)
-        c3.setSpacing(4)
-        c3.addWidget(self._section("日志设置"))
-
-        self._add_combo_row(c3, "log_max_lines", "最大日志行数",
-                            ["200", "500", "1000", "2000", "5000"])
-
-        root.addWidget(card3)
-
-        card4 = QFrame()
-        card4.setObjectName("card")
-        c4 = QVBoxLayout(card4)
-        c4.setContentsMargins(20, 16, 20, 16)
-        c4.setSpacing(12)
-        c4.addWidget(self._section("关于"))
-
-        about_row = QHBoxLayout()
-        about_row.setSpacing(12)
-        self.about_btn = QPushButton("  关于 Function Mouse")
-        self.about_btn.setMinimumHeight(38)
-        self.about_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.about_btn.clicked.connect(self.openAbout.emit)
-        about_row.addWidget(self.about_btn)
-
-        self.update_btn = QPushButton("  检查更新")
-        self.update_btn.setProperty("kind", "accent")
-        self.update_btn.setMinimumHeight(38)
-        self.update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.update_btn.clicked.connect(self.checkUpdate.emit)
-        about_row.addWidget(self.update_btn)
-        c4.addLayout(about_row)
-
-        root.addWidget(card4)
-
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(12)
-        self.reset_btn = QPushButton("  恢复默认")
-        self.reset_btn.setProperty("kind", "ghost")
-        self.reset_btn.setMinimumHeight(38)
-        self.reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.reset_btn.clicked.connect(self.resetClicked.emit)
-        btn_row.addWidget(self.reset_btn)
-        btn_row.addStretch(1)
-        self.save_btn = QPushButton("  保存设置")
-        self.save_btn.setProperty("kind", "primary")
-        self.save_btn.setMinimumHeight(38)
-        self.save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.save_btn.clicked.connect(self.saveClicked.emit)
-        btn_row.addWidget(self.save_btn)
-        root.addLayout(btn_row)
-
-        log_card = QFrame()
-        log_card.setObjectName("card")
-        log_layout = QVBoxLayout(log_card)
-        log_layout.setContentsMargins(16, 12, 16, 12)
-        log_layout.setSpacing(10)
+        # 操作日志（始终在底部，占满剩余高度）
+        logview_card = QFrame()
+        logview_card.setObjectName("card")
+        logview_layout = QVBoxLayout(logview_card)
+        logview_layout.setContentsMargins(16, 12, 16, 12)
+        logview_layout.setSpacing(10)
         log_title = QLabel("操作日志")
         log_title.setObjectName("sectionTitle")
-        log_layout.addWidget(log_title)
+        logview_layout.addWidget(log_title)
         self.log_text = QTextEdit()
         self.log_text.setReadOnly(True)
-        self.log_text.setMinimumHeight(60)
-        log_layout.addWidget(self.log_text)
-        root.addWidget(log_card, 1)
+        self.log_text.setMinimumHeight(80)
+        logview_layout.addWidget(self.log_text)
+        self._all_cards.append(logview_card)
+        self._search_rows.append((logview_card, logview_card, "操作日志 日志 log".lower()))
+        content.addWidget(logview_card, 1)
 
         scroll.setWidget(container)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(scroll)
+
+        # ── 主体：内容（左）+ 分类导航（右）──
+        body_widget = QWidget()
+        body = QHBoxLayout(body_widget)
+        body.setContentsMargins(16, 12, 16, 0)
+        body.setSpacing(16)
+        body.addWidget(scroll, 1)
+        body.addWidget(nav)
+        outer.addWidget(body_widget, 1)
+
+        # ── 底部固定操作栏 ──
+        outer.addWidget(self._build_bottom_bar())
+
+        # 滚动联动导航高亮
+        self._scroll.verticalScrollBar().valueChanged.connect(self._on_scroll_changed)
+        if self._nav_items:
+            self._set_active_nav(self._nav_items[0][0])
+
+    # ─── 布局构件 ──────────────────────────────
+    def _make_card(self, title_text):
+        card = QFrame()
+        card.setObjectName("card")
+        inner = QVBoxLayout(card)
+        inner.setContentsMargins(20, 16, 20, 16)
+        inner.setSpacing(4)
+        if title_text:
+            inner.addWidget(self._section(title_text))
+        self._all_cards.append(card)
+        return card, inner
+
+    def _build_top_bar(self):
+        top = QFrame()
+        top.setObjectName("settingsTopBar")
+        tl = QHBoxLayout(top)
+        tl.setContentsMargins(24, 18, 24, 18)
+        tl.setSpacing(16)
+
+        left = QVBoxLayout()
+        left.setSpacing(2)
+        trow = QHBoxLayout()
+        trow.setSpacing(10)
+        title = QLabel("设置")
+        title.setObjectName("pageTitle")
+        trow.addWidget(title)
+        self.badge = QLabel("SETTINGS")
+        self.badge.setObjectName("badge")
+        trow.addWidget(self.badge)
+        trow.addStretch(1)
+        left.addLayout(trow)
+        subtitle = QLabel("应用配置与偏好设置")
+        subtitle.setObjectName("pageSubtitle")
+        left.addWidget(subtitle)
+        tl.addLayout(left)
+
+        tl.addStretch(1)
+
+        self._search_box = QFrame()
+        self._search_box.setObjectName("searchBox")
+        sl = QHBoxLayout(self._search_box)
+        sl.setContentsMargins(10, 4, 10, 4)
+        sl.setSpacing(8)
+        icon = QLabel("🔍")
+        icon.setObjectName("searchIcon")
+        sl.addWidget(icon)
+        self._search_edit = QLineEdit()
+        self._search_edit.setObjectName("settingsSearch")
+        self._search_edit.setPlaceholderText("搜索设置...")
+        self._search_edit.textChanged.connect(self._apply_search)
+        sl.addWidget(self._search_edit, 1)
+        self._search_box.setFixedWidth(300)
+        self._search_box.setStyleSheet(_SEARCH_NORMAL)
+        self._search_edit.installEventFilter(self)
+        tl.addWidget(self._search_box)
+
+        self.version_label = QLabel(f"v{APP_VERSION}")
+        self.version_label.setStyleSheet(
+            f"QLabel {{ color: {Palette.TEXT_MUTED}; font-size: 13px; background: transparent; }}")
+        tl.addWidget(self.version_label)
+        return top
+
+    def _build_nav(self):
+        nav = QFrame()
+        nav.setObjectName("settingsNav")
+        nav.setFixedWidth(190)
+        nl = QVBoxLayout(nav)
+        nl.setContentsMargins(8, 12, 8, 12)
+        nl.setSpacing(4)
+
+        hint = QLabel("设置分类")
+        hint.setObjectName("navHint")
+        nl.addWidget(hint)
+
+        for title, card in self._nav_spec:
+            btn = QPushButton(title)
+            btn.setObjectName("settingsNavItem")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.clicked.connect(
+                lambda _checked=False, c=card: self._on_nav_clicked(c))
+            nl.addWidget(btn)
+            self._nav_items.append((btn, card))
+        nl.addStretch(1)
+        return nav
+
+    def _build_bottom_bar(self):
+        bottom = QFrame()
+        bottom.setObjectName("settingsBottomBar")
+        bl = QHBoxLayout(bottom)
+        bl.setContentsMargins(24, 14, 24, 14)
+        bl.setSpacing(12)
+
+        self.reset_btn = QPushButton("恢复默认")
+        self.reset_btn.setStyleSheet(button_stylesheet("ghost"))
+        self.reset_btn.setMinimumHeight(40)
+        self.reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reset_btn.clicked.connect(self.resetClicked.emit)
+        bl.addWidget(self.reset_btn)
+        bl.addStretch(1)
+        self.save_btn = QPushButton("保存设置")
+        self.save_btn.setStyleSheet(button_stylesheet("primary"))
+        self.save_btn.setMinimumHeight(40)
+        self.save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.save_btn.clicked.connect(self.saveClicked.emit)
+        bl.addWidget(self.save_btn)
+        return bottom
+
+    # ─── 搜索 / 导航交互 ────────────────────────
+    def _apply_search(self, text):
+        q = text.strip().lower()
+        if not q:
+            for w, _card, _kw in self._search_rows:
+                w.setVisible(True)
+            for card in self._all_cards:
+                card.setVisible(True)
+            self._no_results.hide()
+            return
+        matched = set()
+        for w, card, kw in self._search_rows:
+            ok = q in kw
+            w.setVisible(ok)
+            if ok:
+                matched.add(card)
+        for card in self._all_cards:
+            card.setVisible(card in matched)
+        self._no_results.setVisible(len(matched) == 0)
+
+    def _on_nav_clicked(self, card):
+        # 点击导航时清空搜索，确保目标卡片可见再滚动过去
+        if self._search_edit.text().strip():
+            self._search_edit.blockSignals(True)
+            self._search_edit.setText("")
+            self._search_edit.blockSignals(False)
+            self._apply_search("")
+        self._scroll_to_card(card)
+
+    def _scroll_to_card(self, card):
+        if card is None or self._scroll is None:
+            return
+        self._scroll.verticalScrollBar().setValue(card.y())
+        active = next((b for b, c in self._nav_items if c is card), None)
+        if active is not None:
+            self._set_active_nav(active)
+
+    def _set_active_nav(self, active_btn):
+        for btn, _ in self._nav_items:
+            btn.setProperty("active", btn is active_btn)
+        for btn, _ in self._nav_items:
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _on_scroll_changed(self, value):
+        current = None
+        for btn, card in self._nav_items:
+            if not card.isVisible():
+                continue
+            if card.y() <= value + 60:
+                current = btn
+        if current is not None:
+            self._set_active_nav(current)
+
+    def eventFilter(self, obj, event):
+        if obj is self._search_edit:
+            if event.type() == QEvent.Type.FocusIn:
+                self._search_box.setStyleSheet(_SEARCH_FOCUS)
+            elif event.type() == QEvent.Type.FocusOut:
+                self._search_box.setStyleSheet(_SEARCH_NORMAL)
+        return super().eventFilter(obj, event)
 
     def _build_ocr_card(self):
         card = QFrame()
@@ -311,7 +489,7 @@ class SettingsPage(QWidget):
         self.ocr_status = QLabel("")
         self.ocr_status.setWordWrap(True)
         self.ocr_status.setStyleSheet(
-            "color: #a1a1aa; font-size: 13px; background: transparent;"
+            f"QLabel {{ color: {Palette.TEXT_MUTED}; font-size: 13px; background: transparent; }}"
         )
         layout.addWidget(self.ocr_status)
 
@@ -330,20 +508,21 @@ class SettingsPage(QWidget):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(10)
         self.ocr_detect_btn = QPushButton("检测模型")
+        self.ocr_detect_btn.setStyleSheet(button_stylesheet("ghost"))
         self.ocr_detect_btn.setMinimumHeight(36)
         self.ocr_detect_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.ocr_detect_btn.clicked.connect(self._detect_ocr_models)
         btn_row.addWidget(self.ocr_detect_btn)
 
         self.ocr_download_btn = QPushButton("下载模型")
-        self.ocr_download_btn.setProperty("kind", "accent")
+        self.ocr_download_btn.setStyleSheet(button_stylesheet("accent"))
         self.ocr_download_btn.setMinimumHeight(36)
         self.ocr_download_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.ocr_download_btn.clicked.connect(self._toggle_ocr_download)
         btn_row.addWidget(self.ocr_download_btn)
 
         self.ocr_import_btn = QPushButton("导入本地模型...")
-        self.ocr_import_btn.setProperty("kind", "ghost")
+        self.ocr_import_btn.setStyleSheet(button_stylesheet("ghost"))
         self.ocr_import_btn.setMinimumHeight(36)
         self.ocr_import_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.ocr_import_btn.clicked.connect(self._import_ocr_models)
@@ -363,6 +542,10 @@ class SettingsPage(QWidget):
         layout.addWidget(self.ocr_progress)
 
         self._refresh_ocr_status()
+        self._all_cards.append(card)
+        self._search_rows.append(
+            (card, card,
+             "文字识别 ocr 模型 识别 下载 导入 检测 引擎 方向分类 设置".lower()))
         return card
 
     # ─── OCR 模型 ──────────────────────────────────
@@ -412,7 +595,9 @@ class SettingsPage(QWidget):
         elif not rapid:
             text = (
                 " · ".join(parts)
-                + "\nRapidOCR 未安装，将使用较慢的 EasyOCR（模型首次使用时会自动下载）"
+                + "\nRapidOCR 未安装，将使用较慢的 EasyOCR。"
+                "注意：本程序不会在后台自动下载识别模型，"
+                "若 EasyOCR 缺少模型请在设置页下载 RapidOCR 模型（推荐）后再用文字识别。"
             )
             color = Palette.PAUSED
         else:
@@ -679,7 +864,7 @@ class SettingsPage(QWidget):
 
     def _add_switch_row(self, parent, key, title, desc):
         row = QFrame()
-        row.setStyleSheet("background: transparent; border: none;")
+        row.setStyleSheet("QFrame { background: transparent; border: none; }")
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 8, 0, 8)
         layout.setSpacing(0)
@@ -688,12 +873,12 @@ class SettingsPage(QWidget):
         text_col.setSpacing(2)
         t = QLabel(title)
         t.setObjectName("fieldLabel")
-        t.setStyleSheet("font-size: 14px; font-weight: 500; background: transparent;")
+        t.setStyleSheet("QLabel { font-size: 14px; font-weight: 500; background: transparent; }")
         text_col.addWidget(t)
         if desc:
             d = QLabel(desc)
             d.setObjectName("caption")
-            d.setStyleSheet("background: transparent;")
+            d.setStyleSheet("QLabel { background: transparent; }")
             text_col.addWidget(d)
         layout.addLayout(text_col, 1)
 
@@ -701,17 +886,19 @@ class SettingsPage(QWidget):
         layout.addWidget(cb)
         self._switches[key] = cb
         parent.addWidget(row)
+        self._search_rows.append(
+            (row, self._current_card, (title + " " + (desc or "")).lower()))
 
     def _add_combo_row(self, parent, key, title, options):
         row = QFrame()
-        row.setStyleSheet("background: transparent; border: none;")
+        row.setStyleSheet("QFrame { background: transparent; border: none; }")
         layout = QHBoxLayout(row)
         layout.setContentsMargins(0, 8, 0, 8)
         layout.setSpacing(0)
 
         t = QLabel(title)
         t.setObjectName("fieldLabel")
-        t.setStyleSheet("font-size: 14px; font-weight: 500; background: transparent;")
+        t.setStyleSheet("QLabel { font-size: 14px; font-weight: 500; background: transparent; }")
         layout.addWidget(t)
         layout.addStretch(1)
 
@@ -725,6 +912,7 @@ class SettingsPage(QWidget):
             # 快捷键下拉变化时立即重新检测冲突
             combo.currentIndexChanged.connect(self._refresh_hotkey_warning)
         parent.addWidget(row)
+        self._search_rows.append((row, self._current_card, title.lower()))
 
     # ─── 快捷键冲突检测 ───────────────────────────
     _HOTKEY_DISABLED = ("", "禁用")
@@ -744,8 +932,10 @@ class SettingsPage(QWidget):
 
     def _refresh_hotkey_warning(self):
         conflicts = self.hotkey_conflicts()
-        normal = "font-size: 14px; font-weight: 500; background: transparent;"
-        danger = "font-size: 14px; font-weight: 500; color: #dc2626; background: transparent;"
+        normal = ("QLabel { font-size: 14px; font-weight: 500; "
+                  "background: transparent; }")
+        danger = ("QLabel { font-size: 14px; font-weight: 500; "
+                  f"color: {Palette.DANGER}; background: transparent; }}")
         for lbl in self._combo_labels.values():
             lbl.setStyleSheet(normal)
         if conflicts:

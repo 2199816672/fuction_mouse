@@ -590,11 +590,12 @@ class WindowCapture:
             self.last_error = f"PrintWindow 异常: {exc}"
             return None
         finally:
-            # 先把原位图选回 DC，再删除新建的位图。SelectObject 失败时
-            # old_object 为 0，此时位图仍被 DC 选中，直接释放会泄漏 GDI 句柄。
+            # 先把原位图选回 DC（此时新位图已不再被 DC 选中），再无条件删除
+            # 新建的位图。SelectObject 失败意味着新位图根本没被选入 DC，同样
+            # 必须删除，否则每轮截图泄漏一个 HBITMAP，最终 GDI 资源耗尽。
             if hdc_mem and old_object:
                 gdi32.SelectObject(hdc_mem, old_object)
-            if bitmap and (old_object or not hdc_mem):
+            if bitmap:
                 gdi32.DeleteObject(bitmap)
             if hdc_mem:
                 gdi32.DeleteDC(hdc_mem)
